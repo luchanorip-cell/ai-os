@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Home
+Name[ru]=Домашняя папка
+Exec=aios-home
+Icon=user-home
+Terminal=false
+Categories=System;FileTools;FileManager;

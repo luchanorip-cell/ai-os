@@ -1,0 +1,8 @@
+{
+  "alg": "scrypt",
+  "n": 131072,
+  "r": 8,
+  "p": 1,
+  "salt": "H4Xqw6wsBuZw6tMKTdZEMA==",
+  "hash": "Q4zs6gpnKX2Fzdo3by+iM1cGhUeo2Eqw9JKMEwCsvEY="
+}

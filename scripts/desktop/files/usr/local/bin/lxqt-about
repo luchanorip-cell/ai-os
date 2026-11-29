@@ -1,0 +1,2 @@
+#!/bin/sh
+exec aios-settings --page system

@@ -1,0 +1,10 @@
+#!/bin/sh
+# Запуск программы с текущим языком ИИ-ОС (~/.config/aios/locale.env), а не с языком, с которым стартовал labwc.
+# Горячие клавиши и меню labwc вызывают программы через aios-run: после смены языка новые окна сразу на нём.
+F="$HOME/.config/aios/locale.env"
+if [ -r "$F" ]; then
+  while IFS='=' read -r k v; do
+    case "$k" in LANG|LC_ALL|LANGUAGE) export "$k=$v";; esac
+  done < "$F"
+fi
+exec "$@"

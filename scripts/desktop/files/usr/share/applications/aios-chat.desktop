@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=AI chat
+Name[ru]=Чат с ИИ
+GenericName=AI assistant
+GenericName[ru]=Ассистент ИИ-ОС
+Comment=Talk to the built-in AI that controls the system
+Comment[ru]=Встроенный ИИ, который управляет системой
+Exec=aios-chat --show
+Icon=aios-chat
+Terminal=false
+Categories=Utility;
+Keywords=ai;assistant;chat;ии;чат;ассистент;
+StartupWMClass=aios-chat

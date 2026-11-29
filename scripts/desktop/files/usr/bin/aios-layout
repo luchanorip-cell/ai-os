@@ -1,0 +1,6 @@
+#!/bin/sh
+# aios-layout show|next|list — индикатор и переключение раскладки через aiosd (/run/aios/layout)
+case "${1:-next}" in
+  show) L=$(cat /run/aios/layout 2>/dev/null); echo "${L:-EN}" | tr a-z A-Z; exit 0;;
+esac
+exec wget -qO- --header 'Content-Type: application/json' --post-data "{\"args\": [\"${1:-next}\"]}" http://127.0.0.1:9080/api/layout >/dev/null

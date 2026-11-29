@@ -1,0 +1,77 @@
+# база
+alpine-baselayout
+alpine-keys
+busybox
+musl-utils
+apk-tools
+shadow
+tzdata
+dbus
+eudev
+seatd
+seatd-launch
+libinput
+xkeyboard-config
+# Python + Qt для приложений ИИ-ОС (чат, настройки, редактор)
+python3
+py3-yaml
+py3-pyside6
+qt6-qtwayland
+qt6-qtsvg
+# композитор (wlroots) и Wayland-утилиты
+labwc
+swaybg
+grim
+wl-clipboard
+wlr-randr
+mesa-dri-gallium
+mesa-egl
+# рабочий стол LXQt 2 (Wayland через labwc)
+lxqt-panel
+lxqt-session
+lxqt-config
+lxqt-qtplugin
+lxqt-menu-data
+lxqt-notificationd
+lxqt-runner
+lxqt-themes
+lxqt-archiver
+pcmanfm-qt
+qterminal
+lximage-qt
+layer-shell-qt
+pavucontrol-qt
+# шрифты и иконки (кириллица)
+font-inter
+font-jetbrains-mono
+font-dejavu
+papirus-icon-theme
+adwaita-icon-theme
+hicolor-icon-theme
+# запасной терминал/киоск
+foot
+# переводы (ru/en; остальные языки вырезаются при сборке)
+lxqt-panel-lang
+pcmanfm-qt-lang
+libfm-qt-lang
+qterminal-lang
+qtermwidget-lang
+lxqt-config-lang
+lximage-qt-lang
+lxqt-archiver-lang
+lxqt-notificationd-lang
+lxqt-runner-lang
+liblxqt-lang
+pavucontrol-qt-lang
+# русификация: меню окон labwc (gettext), сессия LXQt, локали musl (даты, числа, ru_RU.UTF-8)
+labwc-lang
+lxqt-session-lang
+musl-locales
+musl-locales-lang
+qt6-qttranslations
+# уведомления из скриптов (notify-send)
+libnotify
+# автоматизация GUI для ИИ и тестов (виртуальные мышь/клавиатура, список окон)
+wlrctl
+wtype
+lswt

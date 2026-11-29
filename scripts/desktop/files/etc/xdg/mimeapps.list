@@ -1,0 +1,8 @@
+[Default Applications]
+text/plain=aios-editor.desktop
+text/markdown=aios-editor.desktop
+application/x-shellscript=aios-editor.desktop
+application/json=aios-editor.desktop
+inode/directory=pcmanfm-qt.desktop
+image/png=lximage-qt.desktop
+image/jpeg=lximage-qt.desktop

@@ -1,0 +1,42 @@
+# Конфигурация ИИ-ОС в загрузочном образе. При первой загрузке копируется на диск данных
+# (/aios/etc/aios.yaml); дальше её меняют команды чата (/model …) или вы сами.
+instance_id: aios-boot
+engine:
+  # builtin — встроенный llama-server образа, веса mmap из /models (подтом @models, вне снапшотов).
+  # openai  — внешний OpenAI-совместимый API (своя модель/облако): /model http://<хост>:8080/v1
+  backend: builtin
+  builtin:
+    models_dir: /models
+    # model_file: пусто — берётся самая крупная установленная GGUF
+    port: 8080
+    # что ставить при первой загрузке, если /models пуст: small (Qwen3-1.7B Q4_K_M) | backup (Qwen3-0.6B Q8_0) | none
+    auto_install: small
+  openai:
+    base_url: http://127.0.0.1:8080/v1
+    api_key_env: AIOS_API_KEY
+    model: Qwen3-Next-80B-A3B-Instruct
+snapshots:
+  enabled: true
+  subvolume: /aios
+  snapshot_dir: /aios-top/@snapshots
+  prefix: aios
+  require_success: true
+journal:
+  path: /aios/var/log/aios/actions.jsonl
+tools:
+  kernel_experiments: nested-qemu-only
+  allow_shell: true
+  allow_packages: true
+  allow_files: true
+chat:
+  tty: true
+  web:
+    enabled: true
+    host: 0.0.0.0
+    port: 9080
+gui:
+  enabled: true
+update:
+  mode: notify
+  remote: git@github.com:luchanorip-cell/ai-os.git
+  branch: main

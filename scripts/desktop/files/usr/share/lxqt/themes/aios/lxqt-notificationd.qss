@@ -1,0 +1,5 @@
+Notification { color: #e8ecf8; border: 1px solid #2f3b63; background: rgba(18, 26, 46, 96%); border-radius: 14px; margin: 0; padding: 4px; }
+QLabel { color: #e8ecf8; }
+#appLabel { font-weight: bold; color: #a5b4fc; }
+#closeButton { border: none; padding: 2px; qproperty-icon: url(lxqt-notificationd/cancel.svg); }
+#closeButton:hover { background: rgba(255,255,255,12%); border-radius: 6px; }

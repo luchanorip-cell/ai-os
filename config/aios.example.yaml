@@ -1,0 +1,85 @@
+# Пример конфигурации ИИ-ОС. Рабочий файл — config/aios.yaml
+# (в git не коммитится). Скопируйте этот пример и подставьте пути.
+
+# Идентификатор инстанса (попадает в журнал действий).
+instance_id: aios-dev
+
+# Бэкенд модели. Допустимые значения:
+#   local     — локальный движок с OpenAI-совместимым HTTP API (llama.cpp llama-server и аналоги)
+#   openai    — любой внешний OpenAI-совместимый API (в том числе своя модель)
+engine:
+  backend: local
+  # Имя модели, которое отдаёт /v1/models или которое нужно передавать в chat/completions.
+  model_name: Qwen3-Next-80B-A3B-Instruct
+  # Только для backend: local
+  local:
+    # Бинарь llama-server или совместимый сервер.
+    binary: llama-server
+    # Каталог с GGUF. Веса сюда кладёт scripts/download-model.sh, в git их нет.
+    models_dir: /var/lib/aios/models
+    # Файл весов. По умолчанию официальный Q4_K_M (см. docs/architecture.md).
+    model_file: Qwen3-Next-80B-A3B-Instruct-Q4_K_M.gguf
+    host: 127.0.0.1
+    port: 8080
+    # Сколько слоёв/экспертов держать на GPU. 99 обычно означает «все, что влезет».
+    n_gpu_layers: 99
+    # Выгрузка экспертов MoE в оперативную память (флаг llama.cpp --n-cpu-moe).
+    # null — не передавать флаг; 0 — не выгружать; целое N — выгрузить экспертов первых N слоёв.
+    n_cpu_moe: null
+    # true — передать --cpu-moe (эксперты всех слоёв на CPU/в RAM).
+    cpu_moe: false
+    # Контекст. Нативно у Qwen3-Next — 262144 токена; для тестов берите меньше.
+    ctx_size: 8192
+    extra_args: ["--jinja", "-fa", "on", "-sm", "row"]
+  # Для backend: openai (своя модель или облако).
+  openai:
+    base_url: http://127.0.0.1:8080/v1
+    # Токен только из переменной окружения, не из этого файла в git.
+    api_key_env: AIOS_API_KEY
+    model: Qwen3-Next-80B-A3B-Instruct
+  # Необязательные внешние OpenAI-совместимые провайдеры («Настройки → Модель», /model <имя>).
+  # Адреса по умолчанию нет. Ключ — только в файле token_file (права 600), не в этом конфиге.
+  # providers:
+  #   9router:
+  #     base_url: http://router.example.lan:20128/v1
+  #     model: free
+  #     tool_model: free_strong
+  #     token_file: /etc/aios/9router.key
+
+# Снапшоты btrfs перед изменяющими действиями демона.
+snapshots:
+  enabled: true
+  # Подтом, с которого снимается снапшот (корневая ФС ВМ).
+  subvolume: /
+  # Каталог, куда btrfs кладёт снапшоты (сам должен быть подтомом).
+  snapshot_dir: /.snapshots
+  prefix: aios
+  # Если true — демон отказывается менять систему, пока снапшот не удался.
+  require_success: true
+
+# Журнал действий ИИ (append-only).
+journal:
+  path: /var/log/aios/actions.jsonl
+
+# Политика инструментов демона.
+tools:
+  # Эксперименты с модулями ядра, eBPF и пересборкой ядра — только во вложенной QEMU.
+  kernel_experiments: nested-qemu-only
+  allow_shell: true
+  allow_packages: true
+  allow_files: true
+
+# Вложенная лаборатория для опасных опытов с ядром.
+lab:
+  enabled: true
+  qemu_binary: qemu-system-x86_64
+  disk_image: /var/lib/aios/lab/lab.qcow2
+  memory_mib: 4096
+  cpus: 2
+
+chat:
+  tty: true
+  web:
+    enabled: true
+    host: 127.0.0.1
+    port: 9080

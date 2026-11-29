@@ -1,0 +1,40 @@
+#cloud-config
+# Шаблон автоустановки Ubuntu Server 24.04 (subiquity autoinstall) для тестовой ВМ ИИ-ОС.
+# Подставьте: __PASSWORD_HASH__ (openssl passwd -6 ...) и __SSH_PUBLIC_KEY__.
+# Положите файл как user-data (+ meta-data) в ISO с меткой тома CIDATA и подключите вторым DVD
+# (new-aios-vm.ps1 -ExtraIsoPath ...). Без параметра ядра "autoinstall" установщик один раз
+# спросит "Continue with autoinstall? (yes|no)" - ответ "yes" вводится в консоли ВМ.
+autoinstall:
+  version: 1
+  locale: en_US.UTF-8
+  keyboard: {layout: us}
+  timezone: Europe/Moscow
+  refresh-installer: {update: false}
+  identity:
+    hostname: aios-test
+    username: aios
+    password: "__PASSWORD_HASH__"
+  ssh:
+    install-server: true
+    allow-pw: true
+    authorized-keys:
+      - __SSH_PUBLIC_KEY__
+  storage:
+    config:
+      - {type: disk, id: disk0, ptable: gpt, wipe: superblock-recursive, preserve: false, grub_device: false, match: {size: largest}}
+      - {type: partition, id: part-efi, device: disk0, size: 1G, number: 1, flag: boot, grub_device: true, preserve: false}
+      - {type: format, id: fmt-efi, volume: part-efi, fstype: fat32, preserve: false}
+      - {type: mount, id: mnt-efi, device: fmt-efi, path: /boot/efi}
+      - {type: partition, id: part-root, device: disk0, size: -1, number: 2, preserve: false}
+      - {type: format, id: fmt-root, volume: part-root, fstype: btrfs, preserve: false}
+      - {type: mount, id: mnt-root, device: fmt-root, path: /}
+  packages:
+    - btrfs-progs
+    - git
+    - curl
+    - linux-cloud-tools-virtual   # hv_kvp: IP гостя виден в Get-VMNetworkAdapter
+    - linux-tools-virtual
+  late-commands:
+    - "echo 'aios ALL=(ALL) NOPASSWD:ALL' > /target/etc/sudoers.d/90-aios"   # только для тестовой ВМ
+    - "chmod 440 /target/etc/sudoers.d/90-aios"
+  shutdown: poweroff

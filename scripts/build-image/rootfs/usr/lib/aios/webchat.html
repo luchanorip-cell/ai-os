@@ -1,0 +1,30 @@
+<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><title>ИИ-ОС</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{font-family:system-ui,sans-serif;background:#0f1419;color:#e6e6e6;margin:0}
+header{padding:10px 20px;background:#1a2330;display:flex;gap:16px;align-items:center;flex-wrap:wrap}
+h1{font-size:18px;margin:0}#st{font-size:13px;opacity:.85}
+#log{padding:16px 20px;height:calc(100vh - 150px);overflow:auto}
+.m{margin:8px 0;white-space:pre-wrap}.u{color:#8fc7ff}.a{color:#b8f5a0}.s{color:#f5c66b}.t{color:#9aa;font-size:13px}
+form{display:flex;gap:8px;padding:10px 20px;background:#1a2330}
+input{flex:1;padding:10px;font-size:15px;background:#0f1419;color:#eee;border:1px solid #345}
+button{padding:10px 18px}#login{padding:40px;display:none}</style></head><body>
+<header><h1>ИИ-ОС — чат управления системой</h1><span id="st">…</span></header>
+<div id="login"><p>Введите токен веб-чата (показан на консоли ВМ при первой загрузке):</p>
+<form id="lf"><input id="tok" type="password" autocomplete="off"><button>Войти</button></form><p id="le" class="s"></p></div>
+<div id="main"><div id="log"></div>
+<form id="f"><input id="q" autocomplete="off" placeholder="Сообщение для ИИ-ОС… (/model, /status, /confirm id)" autofocus><button>Отправить</button></form></div>
+<script>
+const log=document.getElementById('log');
+function add(c,t){const d=document.createElement('div');d.className='m '+c;d.textContent=t;log.appendChild(d);log.scrollTop=1e9}
+function showLogin(v){document.getElementById('login').style.display=v?'block':'none';document.getElementById('main').style.display=v?'none':'block'}
+async function st(){const r=await fetch('/api/status');if(r.status==401){showLogin(true);return}showLogin(false);const s=await r.json();
+document.getElementById('st').textContent=`ядро ${s.kernel} · ${s.ip.join(', ')} · ${s.engine_backend}: `+(s.model_connected?s.models.join(', '):'не подключена ('+s.model_error+')')+(s.last_speed.gen_tok_s?` · ${s.last_speed.gen_tok_s} ток/с`:'')+` · снапшотов: ${s.snapshots_total} · GUI: ${s.gui.state}`}
+st();setInterval(st,5000);
+document.getElementById('lf').onsubmit=async e=>{e.preventDefault();const r=await fetch('/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:document.getElementById('tok').value.trim()})});
+if(r.ok){showLogin(false);st()}else{document.getElementById('le').textContent=(await r.json()).error}};
+document.getElementById('f').onsubmit=async e=>{e.preventDefault();const q=document.getElementById('q');const t=q.value.trim();if(!t)return;q.value='';add('u','Вы: '+t);
+const r=await fetch('/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:t})});
+if(r.status==401){showLogin(true);return}const j=await r.json();
+(j.tool_calls||[]).forEach(c=>add('t','⚙ '+c.tool+' '+JSON.stringify(c.args)+(c.snapshot?' [снапшот '+c.snapshot+']':'')+(c.pending?' [ждёт /confirm '+c.pending+']':'')+'\n'+(c.result||'').slice(0,600)));
+add(j.reply?'a':'s',j.reply?('ИИ-ОС: '+j.reply+(j.speed&&j.speed.gen_tok_s?`  (${j.speed.gen_tok_s} ток/с)`:'')):('Система: '+(j.error||r.status)))};
+</script></body></html>

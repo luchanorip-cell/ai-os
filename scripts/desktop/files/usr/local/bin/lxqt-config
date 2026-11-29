@@ -1,0 +1,3 @@
+#!/bin/sh
+# ИИ-ОС: центр настроек ИИ-ОС (полный центр LXQt — /usr/bin/lxqt-config)
+exec aios-settings "$@"

@@ -1,0 +1,6 @@
+# id|Name|Name[ru] — понятные имена стандартных приложений в меню (копии .desktop в /usr/local/share/applications)
+pcmanfm-qt|Files|Проводник
+qterminal|Terminal|Терминал
+lximage-qt|Image viewer|Просмотр изображений
+lxqt-archiver|Archive manager|Архиватор
+pavucontrol-qt|Sound|Звук

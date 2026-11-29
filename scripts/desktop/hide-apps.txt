@@ -1,0 +1,21 @@
+# id — убрать из меню «Пуск» (NoDisplay=true в копии /usr/local/share/applications, пакетные файлы не трогаем)
+# дубли и неработающее на labwc/Wayland; «LXQt» в названиях — заменяется центром «Настройки — ИИ-ОС»
+lxqt-config
+lxqt-config-appearance
+lxqt-config-locale
+lxqt-config-session
+lxqt-config-globalkeyshortcuts
+lxqt-config-monitor
+lxqt-config-brightness
+lxqt-leave
+lxqt-logout
+lxqt-reboot
+lxqt-shutdown
+lxqt-suspend
+lxqt-hibernate
+lxqt-lockscreen
+lxqt-about
+foot
+foot-server
+footclient
+qterminal-drop

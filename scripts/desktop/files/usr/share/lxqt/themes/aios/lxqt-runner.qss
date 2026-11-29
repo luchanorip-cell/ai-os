@@ -1,0 +1,4 @@
+#MainWidget { background: rgba(15, 21, 38, 97%); border: 1px solid #2f3b63; border-radius: 14px; }
+QLineEdit { background: #0b1122; color: #e8ecf8; border: 1px solid #34406a; border-radius: 10px; padding: 8px; }
+QListView { background: transparent; color: #e8ecf8; border: none; }
+QListView::item:selected { background: rgba(99,102,241,45%); border-radius: 8px; }

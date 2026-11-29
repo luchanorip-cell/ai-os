@@ -1,0 +1,17 @@
+#!/bin/sh
+# Индикаторы панели ИИ-ОС для lxqt-panel customcommand (outputFormat=2: «icon:<b64> tooltip:<b64> text:<b64>»).
+#   aios-tray net|net-info|layout
+b() { printf '%s' "$1" | base64 | tr -d '\n'; }
+ru() { case "$LANG" in en*) return 1;; esac; return 0; }
+case "$1" in
+  net|net-info)
+    IF=$(ip route show default 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="dev") print $(i+1); exit}')
+    IP=$( [ -n "$IF" ] && ip -4 -o addr show dev "$IF" | awk '{print $4; exit}')
+    if [ -n "$IP" ]; then ICON=network-wired; T=$(ru && echo "Сеть: $IF, $IP" || echo "Network: $IF, $IP")
+    else ICON=network-wired-disconnected; T=$(ru && echo "Нет подключения к сети" || echo "No network connection"); fi
+    if [ "$1" = net-info ]; then notify-send -a "ИИ-ОС" -i "$ICON" "$(ru && echo Сеть || echo Network)" "$T"; exit 0; fi
+    echo "icon:$(b "$ICON") tooltip:$(b "$T")";;
+  layout)
+    L=$(cat /run/aios/layout 2>/dev/null | tr a-z A-Z); L=${L:-EN}
+    echo "text:$(b "$L") tooltip:$(b "$(ru && echo 'Раскладка клавиатуры (Alt+Shift)' || echo 'Keyboard layout (Alt+Shift)')")";;
+esac

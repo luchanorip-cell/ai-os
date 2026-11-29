@@ -1,0 +1,20 @@
+#!/bin/sh
+# Минимальный обработчик udhcpc (busybox).
+case "$1" in
+  deconfig) ip addr flush dev "$interface"; ip link set "$interface" up ;;
+  bound|renew)
+    ip addr flush dev "$interface"
+    ip addr add "$ip/${mask:-24}" dev "$interface"
+    [ -n "$router" ] && { ip route del default 2>/dev/null; for r in $router; do ip route add default via "$r" dev "$interface"; break; done; }
+    # DNS из DHCP (в Hyper-V Default Switch — прокси 172.x.x.1, бывает «transient error») + запасные публичные;
+    # musl опрашивает до 3 серверов параллельно, timeout/attempts — короткие повторы вместо долгого зависания
+    n=0; { for d in $dns 77.88.8.8 1.1.1.1; do
+             case " $seen " in *" $d "*) continue;; esac; seen="$seen $d"
+             [ $n -lt 3 ] && echo "nameserver $d" && n=$((n+1)); done
+           echo "options timeout:2 attempts:3"; } > /etc/resolv.conf.new && mv /etc/resolv.conf.new /etc/resolv.conf
+    # рабочий стол живёт в chroot /aios/sysroot: держим его resolv.conf в актуальном состоянии при продлении аренды
+    [ -d /aios/sysroot/etc ] && cp /etc/resolv.conf /aios/sysroot/etc/resolv.conf 2>/dev/null
+    echo "[udhcpc] $interface $ip/$mask gw $router" > /dev/kmsg
+    ;;
+esac
+exit 0

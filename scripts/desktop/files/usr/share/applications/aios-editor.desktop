@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Text editor
+Name[ru]=Текстовый редактор
+Comment=Edit text files
+Comment[ru]=Редактирование текстовых файлов
+Exec=aios-editor %F
+Icon=aios-editor
+Terminal=false
+MimeType=text/plain;text/x-python;application/x-shellscript;text/markdown;application/json;application/x-yaml;
+Categories=Utility;TextEditor;
+Keywords=text;editor;notepad;текст;редактор;блокнот;
+StartupWMClass=aios-editor

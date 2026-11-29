@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Computer
+Name[ru]=Компьютер
+Exec=pcmanfm-qt /
+Icon=computer
+Terminal=false
+Categories=System;FileTools;FileManager;

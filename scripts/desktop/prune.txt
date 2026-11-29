@@ -1,0 +1,21 @@
+# Что удаляется из sysroot после apk (build-sysroot.sh). Пути относительно корня, допускаются шаблоны sh.
+# Зависимости py3-pyside6, которые рабочему столу не нужны (~530 МБ):
+# - генератор привязок shiboken6 и его libclang/LLVM 21 (llvmpipe в mesa использует LLVM 22 — он остаётся)
+usr/bin/shiboken6*
+usr/lib/libclang.so*
+usr/lib/llvm21
+usr/lib/libLLVM-21.so
+usr/lib/libLLVM.so.21*
+# - Chromium-движок QtWebEngine (браузер в ИИ-ОС не встроен)
+usr/lib/libQt6WebEngine*
+usr/lib/qt6/libexec/QtWebEngineProcess
+usr/lib/qt6/libexec/webenginedriver
+usr/lib/qt6/libexec/qwebengine_convert_dict
+usr/lib/qt6/libexec/gn
+usr/share/qt6/resources/qtwebengine*
+usr/share/qt6/translations/qtwebengine_locales
+usr/lib/python3*/site-packages/PySide6/QtWebEngine*
+# лишние варианты Papirus (остаются Papirus и Papirus-Dark)
+usr/share/icons/Papirus-Light
+usr/share/icons/ePapirus
+usr/share/icons/ePapirus-Dark

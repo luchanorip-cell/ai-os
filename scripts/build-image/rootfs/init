@@ -1,0 +1,170 @@
+#!/bin/sh
+# /init ИИ-ОС (итерация 3: live/установщик с ISO и установленная система): ядро Linux 6.18 + initramfs на Alpine (musl), без дистрибутива-хоста.
+# Инференс выполняется в userspace (aiosd -> llama-server), не в ядре (ring 0).
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+mkdir -p /proc /sys /dev /run /tmp /mnt /aios /aios-top /models
+mount -t proc proc /proc
+mark() { echo "AIOS-MARK $1 $(cut -d' ' -f1 /proc/uptime)" > /dev/ttyS0 2>/dev/null; }
+
+mount -t sysfs sysfs /sys
+[ -d /sys/firmware/efi/efivars ] && mount -t efivarfs efivarfs /sys/firmware/efi/efivars 2>/dev/null
+mount -t devtmpfs devtmpfs /dev
+mark kernel  # /dev/ttyS0 появляется только после devtmpfs
+mkdir -p /dev/pts /dev/shm /run/aios
+mount -t devpts devpts /dev/pts
+mount -t tmpfs -o mode=1777 tmpfs /dev/shm
+mount -t tmpfs tmpfs /run
+mkdir -p /run/aios
+mount -t tmpfs tmpfs /tmp
+msg() { echo "[aios-init] $*" > /dev/kmsg; }
+mark initramfs
+MODE=normal
+for a in $(cat /proc/cmdline); do case "$a" in aios.mode=*) MODE="${a#aios.mode=}";; esac; done
+msg "ИИ-ОС загружается: ядро $(uname -r), сборка $(cat /etc/aios/build-commit 2>/dev/null)"
+hostname aios
+ip link set lo up
+
+# Сеть: DHCP на всех ethX (Hyper-V netvsc / virtio-net)
+for i in 1 2 3 4 5 6 7 8 9 10; do ls /sys/class/net | grep -q '^eth' && break; sleep 1; done
+for n in $(ls /sys/class/net | grep '^eth'); do
+  ip link set "$n" up
+  udhcpc -i "$n" -s /usr/share/udhcpc/default.script -b -q -t 10 -T 2 -x hostname:aios-boot >/dev/null 2>&1
+  udhcpc -i "$n" -s /usr/share/udhcpc/default.script -b -t 10 -T 3 -x hostname:aios-boot >/dev/null 2>&1 &
+done
+
+# Диск данных btrfs (метка aios-data):
+#   @          -> /aios     (конфиг, журнал, sysroot apk; снапшоты делаются с него)
+#   @snapshots -> снапшоты @ (read-only)
+#   @models    -> /models   (веса GGUF; отдельный подтом — вне снапшотов @)
+mdev -s 2>/dev/null
+find_label() {  # $1 — метка; busybox findfs + перебор блочных устройств
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    d=$(findfs LABEL="$1" 2>/dev/null) && { echo "$d"; return 0; }
+    sleep 1; mdev -s 2>/dev/null
+  done; return 1; }
+if [ "$MODE" != normal ]; then
+  # --- live/установщик: ISO с меткой AIOS_INSTALL, система целиком в RAM ---
+  export AIOS_LIVE=1
+  mkdir -p /run/aios/iso /run/aios/auto
+  ISO=$(find_label AIOS_INSTALL)
+  if [ -z "$ISO" ]; then for d in /dev/sr0 /dev/sr1 /dev/vd? /dev/sd?; do
+      [ -b "$d" ] && mount -t iso9660 -o ro "$d" /run/aios/iso 2>/dev/null && { [ -f /run/aios/iso/aios/manifest.json ] && { ISO=$d; break; }; umount /run/aios/iso; }
+    done; fi
+  mountpoint -q /run/aios/iso || { [ -n "$ISO" ] && mount -t iso9660 -o ro "$ISO" /run/aios/iso; }
+  msg "режим $MODE: ISO $ISO -> /run/aios/iso"
+  AUTO=$(findfs LABEL=AIOSAUTO 2>/dev/null) && mount -o ro "$AUTO" /run/aios/auto && msg "найден файл ответов на $AUTO"
+  mkdir -p /aios/etc /aios/var/log/aios /aios/sysroot
+  sed -e 's#models_dir: /models#models_dir: /run/aios/iso/models#' -e 's#auto_install: small#auto_install: none#' \
+      -e 's#^  backend: builtin#  backend: builtin#' /etc/aios/aios.yaml > /aios/etc/aios.yaml
+  # рабочий стол в live — sysroot.sqfs с ISO как overlay (tmpfs / aios.persist / aios.toram), пользователь aios
+  if [ -f /run/aios/iso/sysroot.sqfs ]; then
+    eval "$(PYTHONPATH=/usr/lib/aios/modules /usr/bin/python3 -m aios.live_boot shell 2>/dev/null)"
+    if [ "$LIVE_GUI" = 1 ] && live_mount; then
+      export AIOS_SESSION_USER=aios; msg "live: рабочий стол из sysroot.sqfs (toram=$LIVE_TORAM)"; mark live-gui
+    else msg "live: без рабочего стола ${LIVE_REASON:+($LIVE_REASON)}"; fi
+  fi
+  mark live-ready
+fi
+DATA=""
+[ "$MODE" = normal ] || DATA_SKIP=1
+[ -z "$DATA_SKIP" ] && DATA=$(find_label aios-data)
+if [ -n "$DATA" ] && mount -t btrfs -o compress=zstd:1 "$DATA" /aios-top; then
+  # откат к снапшоту (инструмент snapshot_rollback): применяется до монтирования @
+  if [ -f /aios-top/@/etc/rollback-to ]; then
+    S=$(cat /aios-top/@/etc/rollback-to)
+    if [ -d "/aios-top/@snapshots/$S" ]; then
+      mv /aios-top/@ "/aios-top/@snapshots/pre-rollback-$(date +%Y%m%d-%H%M%S)" && \
+        btrfs subvolume snapshot "/aios-top/@snapshots/$S" /aios-top/@ >/dev/null && msg "откат к снапшоту $S выполнен"
+    fi
+    rm -f /aios-top/@/etc/rollback-to
+  fi
+  for sv in @ @snapshots @models; do
+    [ -d "/aios-top/$sv" ] || btrfs subvolume create "/aios-top/$sv" >/dev/null
+  done
+  mount -t btrfs -o subvol=@,compress=zstd:1 "$DATA" /aios
+  mount -t btrfs -o subvol=@models "$DATA" /models
+  chattr +C /models 2>/dev/null   # без CoW/сжатия для больших весов (mmap)
+  mkdir -p /aios/etc/ssh /aios/var/log/aios /aios/home /aios/sysroot
+  [ -f /aios/etc/aios.yaml ] || cp /etc/aios/aios.yaml /aios/etc/aios.yaml
+  # Раздел на весь диск: после увеличения VHDX btrfs растёт сам
+  btrfs filesystem resize max /aios-top >/dev/null 2>&1
+  msg "диск данных $DATA: btrfs, @ -> /aios, @models -> /models ($(df -h /models | awk 'NR==2{print $4}') свободно)"
+  # данные установщика: имя хоста, часовой пояс, секреты своей модели
+  [ -s /aios/sysroot/etc/hostname ] && hostname "$(cat /aios/sysroot/etc/hostname)" && cp /aios/sysroot/etc/hostname /etc/hostname
+  TZN=$(cat /aios/sysroot/etc/timezone 2>/dev/null); [ -n "$TZN" ] && [ -f "/aios/sysroot/usr/share/zoneinfo/$TZN" ] && cp "/aios/sysroot/usr/share/zoneinfo/$TZN" /etc/localtime
+  mkdir -p /aios/etc/secrets && chmod 700 /aios/etc/secrets && rm -rf /etc/aios/secrets && ln -s /aios/etc/secrets /etc/aios/secrets
+  # ключи удалённых профилей (9router): /etc/aios/<имя>.key -> /aios/etc/secrets (переживает перезагрузку, 600 root)
+  for k in /aios/etc/secrets/*.key; do [ -f "$k" ] && ln -sf "$k" "/etc/aios/${k##*/}"; done
+  mark installed-boot
+elif [ "$MODE" = normal ]; then
+  msg "диск данных aios-data не найден — работаю только в RAM"
+fi
+# ESP для A/B-обновления ядра (задача 021)
+if [ "$MODE" = normal ]; then
+  ESP=$(findfs LABEL=AIOS-ESP 2>/dev/null || findfs LABEL=AIOS-EFI 2>/dev/null) && mkdir -p /boot/efi && mount -t vfat -o ro "$ESP" /boot/efi
+fi
+
+export HOME=/root PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 LANG=C.UTF-8 LC_ALL=C.UTF-8
+mkdir -p /root
+# Главный демон: перезапуск при падении
+( while true; do /usr/bin/python3 /usr/lib/aios/aiosd.py >> /run/aiosd.log 2>&1; msg "aiosd завершился, перезапуск"; sleep 2; done ) &
+case "$MODE" in install|install-text)
+  ( sleep 2; A=""; [ -f /run/aios/auto/answers.json ] && A="--auto /run/aios/auto/answers.json"
+    printf '\033[H\033[2J' > /dev/tty1
+    setsid -c /usr/bin/python3 /usr/lib/aios/aios-installer.py $A <>/dev/tty1 >&0 2>&1
+    msg "установщик завершён (код $?); журнал /run/aios/installer.log"; touch /run/aios/installer-finished ) &
+esac
+
+for t in 1 2; do setfont /usr/share/consolefonts/aios.psf.gz -C /dev/tty$t 2>/dev/null; done
+sleep 5
+msg "IP: $(ip -4 -o addr | awk '$2!="lo"{print $2" "$4}' | tr '\n' ' ')"
+msg "готово (режим $MODE): чат/GUI на tty1, служебная консоль на tty2 (Alt+F2, пароль администратора), веб-чат на порту 9080"
+echo 4 > /proc/sys/kernel/printk
+
+# GUI-сессия в chroot /aios/sysroot (пакеты Alpine ставит aiosd при первой загрузке)
+gui_session() {
+  S=/aios/sysroot
+  echo "gui-start $(cut -d' ' -f1 /proc/uptime)" >> /run/aios/session-events  # хронология старта сеанса
+  for m in dev dev/pts proc sys run; do mkdir -p $S/$m; mountpoint -q $S/$m || mount --bind /$m $S/$m; done
+  mkdir -p $S/usr/lib/aios-host $S/aios-etc
+  mountpoint -q $S/usr/lib/aios-host || mount --bind -o ro /usr/lib/aios $S/usr/lib/aios-host
+  mountpoint -q $S/aios-etc || mount --bind -o ro /aios/etc $S/aios-etc
+  mountpoint -q $S/models || { mkdir -p $S/models; mount --bind /models $S/models; }
+  cp /etc/resolv.conf $S/etc/resolv.conf 2>/dev/null
+  chroot $S /bin/sh /usr/lib/aios-host/gui-session.sh
+}
+# tty1: GUI-киоск, если готов; иначе (и при сбоях GUI) — текстовый чат
+( fails=0
+  case "$MODE" in install|install-text) while [ ! -f /run/aios/installer-finished ]; do sleep 2; done;; esac
+  while true; do
+    if [ -f /run/aios/gui-ready ] && [ ! -f /run/aios/gui-failed ]; then
+      t0=$(date +%s); msg "запуск графической оболочки"
+      gui_session </dev/tty1 >/run/aios/gui.log 2>&1
+      [ $(( $(date +%s) - t0 )) -lt 20 ] && fails=$((fails+1))
+      [ $fails -ge 2 ] && { touch /run/aios/gui-failed; msg "GUI не поднялся — фолбэк на текстовый чат (лог /run/aios/gui.log)"; }
+      chvt 1 2>/dev/null
+    else
+      printf '\033[H\033[2J' > /dev/tty1
+      setsid -c /usr/bin/python3 /usr/lib/aios/aios-chat.py <>/dev/tty1 >&0 2>&1 &
+      echo $! > /run/aios/tty1.pid; wait $!
+    fi
+    sleep 1
+  done ) &
+# tty2: служебная консоль — вход по паролю администратора (группа wheel) установленной системы
+( while true; do printf '\033[H\033[2J' > /dev/tty2
+    setsid -c /usr/bin/python3 /usr/lib/aios/aios-console-login.py <>/dev/tty2 >&0 2>&1
+    sleep 1; done ) &
+( sleep 8; tail -f /run/aiosd.log > /dev/ttyS0 2>/dev/null ) &
+# PID 1 = этот скрипт: busybox poweroff/reboot и Hyper-V «Завершение работы» (hv_utils -> poweroff)
+# шлют сигналы PID 1 как busybox init: USR2/USR1 — выключение, TERM — перезагрузка. Корректно гасим систему.
+aios_down() {
+  msg "завершение работы ($1)"
+  pkill -TERM -f aiosd.py 2>/dev/null; pkill -TERM llama-server 2>/dev/null; pkill -TERM labwc 2>/dev/null
+  sleep 2; sync
+  for m in /aios/sysroot/models /aios/sysroot/aios-etc /aios/sysroot/usr/lib/aios-host /models /aios; do umount -l $m 2>/dev/null; done
+  sync
+  [ "$1" = reboot ] && reboot -f || poweroff -f
+}
+trap 'aios_down poweroff' USR2 USR1
+trap 'aios_down reboot' TERM
+while true; do sleep 3600 & wait $!; done

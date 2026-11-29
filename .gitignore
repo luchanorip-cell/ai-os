@@ -1,0 +1,70 @@
+# Веса моделей и исходники ядра — в репозиторий не кладём
+*.gguf
+*.gguf.part
+*.safetensors
+*.bin
+models/
+/var-lib-aios/
+*.tar
+*.tar.xz
+*.tar.gz
+*.tar.bz2
+linux-*/
+linux-*.tar.*
+
+# Образы ВМ и ISO
+*.qcow2
+*.vdi
+*.vmdk
+*.vhdx
+*.vhd
+*.iso
+*.img
+*.raw
+
+# Секреты и локальные настройки
+.env
+.env.*
+!.env.example
+config/aios.yaml
+*.pem
+*.key
+id_rsa
+id_ed25519
+
+# Сборка и кэш
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.cache/
+build/
+dist/
+out/
+target/
+*.o
+*.ko
+*.mod
+*.mod.c
+Module.symvers
+modules.order
+.initramfs
+initramfs.cpio*
+vmlinux
+bzImage
+
+# Служебное
+.venv/
+venv/
+*.log
+*.swp
+*~
+.DS_Store
+.idea/
+.vscode/
+artifacts/
+
+# Загрузочный образ
+*.EFI
+*.efi
+aios-img/

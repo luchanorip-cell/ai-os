@@ -1,0 +1,3 @@
+#!/bin/sh
+D="$HOME/Pictures"; mkdir -p "$D"; F="$D/screenshot-$(date +%Y%m%d-%H%M%S).png"
+grim "$F" && (command -v notify-send >/dev/null && notify-send -i camera-photo "ИИ-ОС" "$F" || true)

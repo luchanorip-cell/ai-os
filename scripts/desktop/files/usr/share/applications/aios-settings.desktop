@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Settings
+Name[ru]=Настройки
+Comment=AI model, language, keyboard, appearance, display
+Comment[ru]=Модель ИИ, язык, клавиатура, оформление, экран
+Exec=aios-settings
+Icon=aios-settings
+Terminal=false
+Categories=Settings;
+Keywords=settings;model;language;keyboard;настройки;модель;язык;раскладка;
+StartupWMClass=aios-settings
