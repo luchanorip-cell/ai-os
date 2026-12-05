@@ -405,14 +405,35 @@ class Daemon:
             # OOM-killer убивает llama-server (код -9). Без репака веса остаются в mmap (page cache).
             extra.append("--no-repack")
             reason += "; модель больше 60 % RAM — без репака весов (--no-repack)"
+        user_extra = list(b.get("extra_args", []))
+        if weights["ok"] and b.get("expert_paging", True) and embedded.model_is_moe(path) \
+                and self.engine_supports(b.get("binary", embedded.DEFAULT_BINARY), "--expert-paging-mib"):
+            # CG-NSREP v5 (patches/llama.cpp): MoE-эксперты подкачиваются из page cache в порядке файла;
+            # на Qwen3-Next-80B-A3B при 20 ГБ RAM: генерация 2.67 -> 3.54 ток/с, TTFT 69 -> 42 с, вывод идентичен.
+            paging = embedded.expert_paging_args(is_moe=True, ram_total_bytes=ram,
+                                                 ram_available_bytes=mem.get("MemAvailable"), user_args=user_extra)
+            if paging:
+                extra.extend(paging)
+                reason += f"; MoE — подкачка экспертов CG-NSREP v5 ({paging[-1]} МиБ)"
         plan = {"weights": weights, "tune": tune, "ctx_size": ctx, "reason": reason, "model_path": path}
         if weights["ok"]:
             plan["argv"] = embedded.build_builtin_argv(
                 binary=b.get("binary", embedded.DEFAULT_BINARY), model_path=path, host="127.0.0.1",
                 port=int(b.get("port", 8080)), threads=tune["threads"], ctx_size=ctx,
                 n_cpu_moe=tune["n_cpu_moe"], cpu_moe=tune["cpu_moe"],
-                extra_args=["--jinja", "-np", "1", "--alias", os.path.basename(path)[:-5]] + extra + list(b.get("extra_args", [])))
+                extra_args=["--jinja", "-np", "1", "--alias", os.path.basename(path)[:-5]] + extra + user_extra)
         return plan
+
+    def engine_supports(self, binary: str, flag: str) -> bool:
+        """Понимает ли llama-server флаг (по --help, с кэшем): старый бинарник без патча не упадёт."""
+        cache = self.__dict__.setdefault("_engine_help", {})
+        if binary not in cache:
+            try:
+                p = subprocess.run([binary, "--help"], capture_output=True, text=True, timeout=20)
+                cache[binary] = p.stdout + p.stderr
+            except (OSError, subprocess.SubprocessError):
+                cache[binary] = ""
+        return flag in cache[binary]
 
     def engine_start(self) -> None:
         with self.lock:

@@ -1,6 +1,9 @@
 """Модуль встроенного движка llama-server (engine.backend: builtin) для ИИ-ОС."""
 from __future__ import annotations
 
+import re
+import struct
+
 MODELS_SUBVOL = "@models"
 MODELS_MOUNT = "/models"
 DEFAULT_BINARY = "/usr/bin/llama-server"
@@ -10,6 +13,109 @@ _GIB = 1024 ** 3
 
 class EmbeddedError(Exception):
     """Ошибка планирования или настройки встроенного движка llama.cpp."""
+
+
+# CG-NSREP v5 (patches/llama.cpp): подкачка MoE-экспертов через page cache.
+# Значения по умолчанию — лучший замер на Qwen3-Next-80B-A3B Q4_K_M (20 ГБ RAM).
+EXPERT_PAGING_FLAGS = ("--expert-paging-mib", "--expert-prefetch")
+EXPERT_PAGING_MAX_MIB = 6144
+EXPERT_PAGING_MIN_MIB = 256
+_MIB = 1024 ** 2
+
+_GGUF_MAGIC = b"GGUF"
+# размеры скалярных типов GGUF: 0 u8,1 i8,2 u16,3 i16,4 u32,5 i32,6 f32,7 bool,10 u64,11 i64,12 f64
+_GGUF_SCALAR = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i", 6: "<f", 7: "<?", 10: "<Q", 11: "<q", 12: "<d"}
+_GGUF_STRING, _GGUF_ARRAY = 8, 9
+_MOE_NAME_RE = re.compile(r"(^|[-_.])(a\d+(\.\d+)?[bm]|moe|\d+x\d+(\.\d+)?b)([-_.]|$)", re.IGNORECASE)
+
+
+def gguf_expert_count(path: str, max_kv: int = 4096) -> int | None:
+    """Число экспертов из метаданных GGUF (<arch>.expert_count); 0 — плотная модель; None — не GGUF/ошибка."""
+    try:
+        with open(path, "rb") as f:
+            def rd(fmt: str):
+                n = struct.calcsize(fmt)
+                b = f.read(n)
+                if len(b) != n:
+                    raise EOFError
+                return struct.unpack(fmt, b)[0]
+
+            def rd_str() -> bytes:
+                n = rd("<Q")
+                if n > 1 << 24:
+                    raise ValueError("слишком длинная строка")
+                b = f.read(n)
+                if len(b) != n:
+                    raise EOFError
+                return b
+
+            def skip(vtype: int) -> None:
+                if vtype in _GGUF_SCALAR:
+                    f.seek(struct.calcsize(_GGUF_SCALAR[vtype]), 1)
+                elif vtype == _GGUF_STRING:
+                    f.seek(rd("<Q"), 1)
+                elif vtype == _GGUF_ARRAY:
+                    et, n = rd("<I"), rd("<Q")
+                    if et in _GGUF_SCALAR:
+                        f.seek(struct.calcsize(_GGUF_SCALAR[et]) * n, 1)
+                    else:
+                        for _ in range(n):
+                            skip(et)
+                else:
+                    raise ValueError(f"неизвестный тип GGUF {vtype}")
+
+            if f.read(4) != _GGUF_MAGIC:
+                return None
+            version = rd("<I")
+            if version < 2:
+                return None
+            rd("<Q")  # число тензоров
+            n_kv = rd("<Q")
+            for _ in range(min(n_kv, max_kv)):
+                key = rd_str()
+                vtype = rd("<I")
+                if key.endswith(b".expert_count") and vtype in _GGUF_SCALAR and vtype not in (6, 7, 12):
+                    return int(rd(_GGUF_SCALAR[vtype]))
+                skip(vtype)
+            return 0
+    except (OSError, EOFError, ValueError, struct.error):
+        return None
+
+
+def model_is_moe(path: str) -> bool:
+    """MoE-модель: по метаданным GGUF, а если их не прочитать — по имени файла (A3B, MoE, 8x7B)."""
+    n = gguf_expert_count(path)
+    if n is not None:
+        return n > 1
+    base = path.replace("\\", "/").rsplit("/", 1)[-1]
+    return bool(_MOE_NAME_RE.search(base.rsplit(".", 1)[0]))
+
+
+def expert_paging_mib(*, ram_total_bytes: int, ram_available_bytes: int | None = None) -> int:
+    """Бюджет --expert-paging-mib: до 6144 МиБ, не больше 30 % RAM и половины свободной; 0 — не включать."""
+    total = _require_pos_int(ram_total_bytes, "ram_total_bytes", 0)
+    limit = total * 0.30
+    if ram_available_bytes is not None and ram_available_bytes > 0:
+        limit = min(limit, ram_available_bytes * 0.5)
+    mib = min(EXPERT_PAGING_MAX_MIB, int(limit // _MIB))
+    mib -= mib % EXPERT_PAGING_MIN_MIB
+    return mib if mib >= EXPERT_PAGING_MIN_MIB else 0
+
+
+def expert_paging_args(*, is_moe: bool, ram_total_bytes: int, ram_available_bytes: int | None = None,
+                       user_args: list[str] | None = None) -> list[str]:
+    """Флаги CG-NSREP v5 по умолчанию для MoE: --expert-prefetch off --expert-paging-mib N.
+
+    Для плотных моделей, при нехватке RAM или если флаги уже заданы вручную — пусто.
+    """
+    if not is_moe:
+        return []
+    if any(a.split("=", 1)[0] in EXPERT_PAGING_FLAGS for a in (user_args or [])):
+        return []
+    mib = expert_paging_mib(ram_total_bytes=ram_total_bytes, ram_available_bytes=ram_available_bytes)
+    if not mib:
+        return []
+    return ["--expert-prefetch", "off", "--expert-paging-mib", str(mib)]
 
 
 def _require_non_empty(value: str, name: str) -> str:
