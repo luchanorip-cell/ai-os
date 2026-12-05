@@ -19,7 +19,8 @@ if [[ "${AIOS_SKIP_APT:-0}" != 1 ]]; then
     dosfstools mtools gdisk btrfs-progs qemu-utils sbsigntool openssl >/dev/null
 fi
 "$HERE/alpine-env.sh" --dir "$WORK/alpine"
-[[ -x "$WORK/alpine/opt/llama/bin/llama-server" ]] || "$HERE/build-llama.sh" --alpine "$WORK/alpine"
+# llama.cpp: закреплённый коммит + patches/llama.cpp; пересборка, только если коммит или патчи изменились
+"$HERE/build-llama.sh" --alpine "$WORK/alpine"
 [[ -d "$WORK/src/linux-$KVER" ]] || {
   "$REPO/scripts/download-kernel.sh" --dest "$WORK/src" --version "$KVER"
   tar xf "$WORK/src/linux-$KVER.tar.xz" -C "$WORK/src"; }
