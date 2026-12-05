@@ -40,6 +40,22 @@
 
 Откат: `echo <снапшот> > /aios/etc/rollback-to && reboot`; ядро — скопировать `BOOTX64-PREV.EFI` в `BOOTX64.EFI`; полностью — резервная копия VHDX.
 
+Три вида обновления, в зависимости от того, что лежит рядом со скриптом:
+
+- `system-desktop.tar.zst` — новый sysroot целиком, как описано выше;
+- `overlay.tar.zst` — файлы рабочего стола накладываются поверх sysroot;
+- только `BOOTX64.EFI` — заменяются ядро и initramfs (aiosd, llama-server), sysroot не трогается.
+
+Если в обновлении есть ядро, а `/boot/efi` не смонтирован, скрипт останавливается до снапшота. После ошибки ESP возвращается в режим «только чтение». Ядро предыдущего обновления сохраняется как `BOOTX64-LAST.EFI`.
+
+Диск обновления для ВМ собирает `scripts/desktop/deploy/make-update-disk.sh --efi BOOTX64.EFI --name upd20 --out aios-upd20.vhd`. Внутри: `go.sh`, `update-installed.sh`, `migrate-9router-url.py`, `SHA256SUMS`. Применение в ВМ от root:
+
+```sh
+mkdir -p /mnt/upd && tar xf /dev/sdb -C /mnt/upd && sh /mnt/upd/go.sh && reboot
+```
+
+`migrate-9router-url.py` нужен при переходе со сборок до 0.4.0. Если выбран профиль 9router, он переносит текущий адрес в `engine.providers.9router.base_url`, потому что адреса по умолчанию больше нет.
+
 В Hyper-V без прав администратора файлы доставлялись в ВМ «сырым» VHD: tar + 512-байтовый футер фиксированного VHD, подключение к SCSI, `tar xf /dev/sdb`. Набор на консоли — `Send-AiosSlow` (TypeText теряет символы).
 
 ## Остановка генерации
