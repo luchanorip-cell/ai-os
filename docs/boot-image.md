@@ -8,14 +8,14 @@
 |---|---|
 | `\EFI\BOOT\BOOTX64.EFI` на ESP (FAT32, 512 МиБ, метка AIOS-EFI) | Ядро 6.18.65-aios (EFI stub). initramfs (zstd) и cmdline вшиты, загрузчик не нужен. `CONFIG_FB_HYPERV` выключен, поэтому /dev/dri/card0 отдаётся hyperv_drm (Wayland). |
 | `\EFI\AIOS-SB\{shimx64,grubx64,mmx64}.efi`, `\AIOS-DB.cer` | Цепочка для Secure Boot: shim (подписан Microsoft UEFI CA, из Debian shim-signed) → наше ядро, подписанное своим ключом DB, + MokManager. По умолчанию не используется (см. ниже). |
-| initramfs, ~92 МБ без сжатия | Alpine 3.24: busybox, python3 + PyYAML, btrfs-progs, curl, git, openssh-client, apk-tools, kbd + Terminus, efibootmgr; `llama-server`/`llama-bench` (llama.cpp 115deee, CPU, AVX2/FMA/F16C, без AVX-512); пакет `aios/`, `/init`, `aiosd`, tty-чат, веб-чат. |
+| initramfs, ~92 МБ без сжатия | Alpine 3.24: busybox, python3 + PyYAML, btrfs-progs, curl, git, openssh-client, apk-tools, kbd + Terminus, efibootmgr; `llama-server`/`llama-bench` (llama.cpp 115deee + патч CG-NSREP v5, CPU, AVX2/FMA/F16C, без AVX-512); пакет `aios/`, `/init`, `aiosd`, tty-чат, веб-чат. |
 | Раздел 2: btrfs `aios-data` (диск 120 ГиБ, динамический VHDX) | `@` → `/aios` (конфиг, журнал, токен веб-чата, `/aios/sysroot`), `@snapshots`, `@models` → `/models` (chattr +C, вне снапшотов). `/init` создаёт подтома и делает `btrfs filesystem resize max`. |
 
 Порядок загрузки: UEFI → ядро → `/init` (DHCP, btrfs, efivarfs, ESP read-only в /boot/efi) → `aiosd` (с автоперезапуском) → tty1: GUI (cage+foot) или текстовый чат, tty2: оболочка, лог aiosd → ttyS0.
 
 ## Встроенная модель и внешний API
 
-- `engine.backend: builtin` (по умолчанию): aiosd запускает `llama-server -m /models/<файл> --host 127.0.0.1 --port 8080 --jinja -np 1`, потоки и контекст подбираются `aios.embedded.tune_engine` + правилом aiosd: если модель меньше половины RAM и RAM ≥ 3.5 ГиБ — ctx 8192, если помещается — 4096. Веса читаются mmap прямо с `/models`.
+- `engine.backend: builtin` (по умолчанию): aiosd запускает `llama-server -m /models/<файл> --host 127.0.0.1 --port 8080 --jinja -np 1`, потоки и контекст подбираются `aios.embedded.tune_engine` + правилом aiosd: если модель меньше половины RAM и RAM ≥ 3.5 ГиБ — ctx 8192, если помещается — 4096. Веса читаются mmap прямо с `/models`. Для MoE-моделей добавляется подкачка экспертов `--expert-prefetch off --expert-paging-mib N` (N до 6144 по RAM), см. [expert-paging.md](expert-paging.md).
 - Первая загрузка без моделей: aiosd сам качает маленькую `Qwen3-1.7B-Q4_K_M.gguf` (unsloth, 1.1 ГБ, tool-calling, русский), проверяет sha256, выбирает её и запускает движок. Резерв: `/model install backup` (Qwen3-0.6B-Q8_0).
 - `/model install Q4_K_M` — скачать Qwen3-Next-80B-A3B-Instruct Q4_K_M (~48.4 ГБ) в `/models` (curl с докачкой, sha256). `/model use <файл>` — выбрать файл. `/model builtin` — вернуться на встроенный движок.
 - `/model http://<хост>:<порт>/v1 [имя]` — переключиться на внешний OpenAI-совместимый API (`engine.backend: openai`, ключ из переменной `AIOS_API_KEY`). Перед каждым переключением делается снапшот.
@@ -58,7 +58,7 @@ scripts/build-image/build-all.sh --work /path/aios-img [--sign /path/keys]   # �
 | Скрипт | Что делает |
 |---|---|
 | `alpine-env.sh` | Alpine chroot для сборки (build-base, cmake). |
-| `build-llama.sh` | llama.cpp под musl, CPU AVX2 без AVX-512, статический ggml. |
+| `build-llama.sh` | llama.cpp `115deee` (закреплён) + `patches/llama.cpp/*.patch`, под musl, CPU AVX2 без AVX-512, статический ggml. Пересобирает при смене коммита/патчей. |
 | `build-initramfs.sh` | Пакеты Alpine (apk) + llama-server + rootfs + `aios/` → cpio. |
 | `build-kernel.sh` | `x86_64_defconfig` + `kernel.fragment` + встроенные initramfs и cmdline. |
 | `sign-efi.sh` | Ключ DB, подпись ядра, раскладка shim. Ключи должны лежать вне репозитория. |
