@@ -958,11 +958,19 @@ class Daemon:
         ctx = int(self.engine_info.get("ctx_size") or 0) if self.backend == "builtin" else 0
         return bool(ctx and ctx <= 6144)
 
+    def tools_tokens(self, tools: list) -> int:
+        return dialog_context.est_tokens([{"content": json.dumps(tools, ensure_ascii=False)}])
+
     def tools_for_ctx(self) -> list:
         """Полный набор инструментов (~6K токенов) не влезает в контекст 4096 — тогда шлём только самые нужные.
         Даже ядро из 20 инструментов вместе с системным промптом давало ~5200 токенов и HTTP 400 на первом же
         сообщении, поэтому для 4096 набор ещё меньше."""
         if not self.small_ctx():
+            ctx = int(self.engine_info.get("ctx_size") or 0) if self.backend == "builtin" else 0
+            # полный набор (~6K токенов) + системный промпт не влезали и в 8192 (HTTP 400 у Qwen3-1.7B):
+            # если схемы занимают больше половины контекста встроенной модели — шлём ядро
+            if ctx and self.tools_tokens(self.tools_openai) > ctx // 2:
+                return [t for t in self.tools_openai if t["function"]["name"] in self.CORE_TOOLS]
             return self.tools_openai
         ctx = int(self.engine_info.get("ctx_size") or 0)
         names = self.MINI_TOOLS if ctx <= 4096 else self.CORE_TOOLS
