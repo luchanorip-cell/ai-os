@@ -102,6 +102,26 @@ def expert_paging_mib(*, ram_total_bytes: int, ram_available_bytes: int | None =
     return mib if mib >= EXPERT_PAGING_MIN_MIB else 0
 
 
+PREFIX_CACHE_ALIASES = {"--slot-save-path": ("--slot-save-path",),
+                        "--ctx-checkpoints": ("--ctx-checkpoints", "-ctxcp", "--swa-checkpoints"),
+                        "--cache-ram": ("--cache-ram", "-cram")}
+
+
+def prefix_cache_args(*, slot_dir: str, user_args: list[str], checkpoints: int = 4, cache_ram_mib: int = 1024) -> list[str]:
+    """Флаги кэша префикса llama-server (слоты на диске, чекпоинты гибридных моделей, RAM-кэш промптов)."""
+    def given(flag: str) -> bool:
+        return any(a == alias or a.startswith(alias + "=") for a in user_args for alias in PREFIX_CACHE_ALIASES[flag])
+
+    out: list[str] = []
+    if slot_dir and not given("--slot-save-path"):
+        out += ["--slot-save-path", slot_dir]
+    if not given("--ctx-checkpoints"):
+        out += ["--ctx-checkpoints", str(checkpoints)]
+    if not given("--cache-ram"):
+        out += ["--cache-ram", str(cache_ram_mib)]
+    return out
+
+
 def expert_paging_args(*, is_moe: bool, ram_total_bytes: int, ram_available_bytes: int | None = None,
                        user_args: list[str] | None = None) -> list[str]:
     """Флаги CG-NSREP v5 по умолчанию для MoE: --expert-prefetch off --expert-paging-mib N.
