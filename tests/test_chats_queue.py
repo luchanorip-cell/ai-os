@@ -144,11 +144,14 @@ def test_chats_have_separate_history_and_summary(daemon):
     b = d.chats.create("Новый чат")["id"]
     d.chat_switch(b)
     d.run_turn(b, "у меня пёс Шарик")
-    texts = [m.get("content") for m in d.seen[-1]]
-    assert "у меня пёс Шарик" in texts and "у меня кот Барсик" not in texts  # история B без A
+    texts = [m.get("content") or "" for m in d.seen[-1]]
+    # к сообщению пользователя дописаны память и текущие сведения о системе — сравниваем начало
+    assert any(t.startswith("у меня пёс Шарик") for t in texts)
+    assert not any(t.startswith("у меня кот Барсик") for t in texts)  # история B без A
     d.run_turn(b, "а как зовут моего кота?")
     sys_msg = d.seen[-1][0]["content"]
-    assert "Из других чатов / общая память" in sys_msg and "Барсик" in sys_msg  # общая память — с пометкой
+    last = d.seen[-1][-1]["content"]  # память — в последнем сообщении пользователя, не в системном промпте
+    assert "Из других чатов / общая память" in last and "Барсик" in last  # общая память — с пометкой
     assert "При противоречии верен текущий чат" in sys_msg
     assert d.chats.get(b)["title"] == "у меня пёс Шарик"  # название по первому сообщению
     d.summary = "выжимка B"

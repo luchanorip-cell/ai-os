@@ -165,8 +165,8 @@ def test_second_turn_sees_first_and_install_needs_no_confirm(daemon):
     assert r1["tool_calls"][0]["tool"] == "pkg_install" and "pending" not in r1["tool_calls"][0]
     daemon.chat("где он в меню?")
     msgs = daemon.seen[-1]
-    texts = [m.get("content") for m in msgs]
-    assert "установи калькулятор" in texts and "где он в меню?" in texts
+    texts = [m.get("content") or "" for m in msgs]
+    assert any(t.startswith("установи калькулятор") for t in texts) and any(t.startswith("где он в меню?") for t in texts)
     assert any(m["role"] == "tool" for m in msgs)  # результат инструмента остался в истории
 
 
@@ -174,7 +174,7 @@ def test_model_switch_keeps_dialog(daemon):
     daemon.chat("меня зовут Антон")
     daemon.set_lang("ru")
     daemon.chat("как меня зовут?")
-    assert "меня зовут Антон" in [m.get("content") for m in daemon.seen[-1]]
+    assert any((m.get("content") or "").startswith("меня зовут Антон") for m in daemon.seen[-1])
 
 
 def test_rolling_summary_when_context_full(daemon):
@@ -182,8 +182,9 @@ def test_rolling_summary_when_context_full(daemon):
     daemon.summarize = lambda dropped: "ВЫЖИМКА: " + dc.transcript_text(dropped)[:200]
     for i in range(12):
         daemon.chat(f"реплика {i} " + "слово " * 120)
-    sys_msg = daemon.seen[-1][0]["content"]
-    assert "Краткая выжимка начала этого диалога" in sys_msg and "ВЫЖИМКА" in sys_msg
+    last = daemon.seen[-1][-1]["content"]  # выжимка — в последнем сообщении пользователя
+    assert "Краткая выжимка начала этого диалога" in last and "ВЫЖИМКА" in last
+    assert "ВЫЖИМКА" not in daemon.seen[-1][0]["content"]
     assert dc.est_tokens(daemon.seen[-1][1:]) < 3000
 
 
@@ -192,7 +193,8 @@ def test_memories_injected_into_new_dialog(daemon):
     time.sleep(0.01)
     daemon.new_dialog()
     daemon.chat("что за программу для счёта мы ставили?")
-    assert "общая память" in daemon.seen[-1][0]["content"] and "gnome-calculator" in daemon.seen[-1][0]["content"]
+    last = daemon.seen[-1][-1]["content"]
+    assert "общая память" in last and "gnome-calculator" in last
 
 
 def test_memory_tools_and_confirm_note(daemon):
@@ -225,3 +227,20 @@ def test_memory_count_from_many_threads(tmp_path):
     for t in ts:
         t.join()
     assert errors == []
+
+
+def test_system_prompt_stable_between_turns(daemon, monkeypatch):
+    """Кэш префикса llama-server: системный промпт побайтно одинаков между ходами, изменчивое — в последнем
+    сообщении пользователя, а прошлые сообщения в истории — ровно такие, какими ушли в модель."""
+    g = type(daemon).facts.__globals__  # модуль aiosd загружен из файла и не лежит в sys.modules
+    for i, text in enumerate(["первый", "второй", "третий"]):
+        monkeypatch.setitem(g, "now_iso", lambda i=i: f"2026-01-01T00:00:0{i}")
+        daemon.chat(text)
+        last = daemon.seen[-1][-1]
+        assert last["role"] == "user" and last["content"].startswith(text)
+        assert "Текущие сведения о системе" in last["content"] and f"2026-01-01T00:00:0{i}" in last["content"]
+    s1, s2, s3 = daemon.seen[-3:]
+    assert s1[0] == s2[0] == s3[0]
+    assert "2026-01-01" not in s1[0]["content"]
+    assert s2[1] == s1[1] and s3[1:4] == s2[1:4]  # первые ходы сохранены как отправлены
+    assert s3[2] == {"role": "assistant", "content": "ok"}
