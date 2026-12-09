@@ -96,13 +96,17 @@ def test_build_pins_llama_and_applies_patch():
 
 def test_patch_file_present_and_clean():
     patches = sorted((ROOT / "patches" / "llama.cpp").glob("*.patch"))
-    assert [p.name for p in patches] == ["0001-cg-nsrep-v5-expert-paging.patch", "0002-lazy-kv-zero.patch"]
+    assert [p.name for p in patches] == ["0001-cg-nsrep-v5-expert-paging.patch", "0002-lazy-kv-zero.patch",
+                                           "0003-fa-tiled-quant-kv.patch"]
     text = patches[0].read_text()
     for flag in ("--expert-paging-mib", "--expert-prefetch", "llama-expert-paging.cpp"):
         assert flag in text
     # 0002: обнуление KV через madvise(MADV_DONTNEED) — память под 256K-контекст занимается по мере заполнения
     lazy = patches[1].read_text()
     assert "MADV_DONTNEED" in lazy and "GGML_CPU_EAGER_CLEAR" in lazy and "ggml_backend_cpu_buffer_clear_owned" in lazy
+    # 0003: квантованный KV в тайловом GEMM-пути flash attention на CPU (префилл с KV q4_0/q8_0 не в 4 раза медленнее)
+    fa = patches[2].read_text()
+    assert "kv_to_float" in fa and "GGML_FA_QUANT_SCALAR" in fa
 
 
 def test_aiosd_adds_paging_only_for_moe():

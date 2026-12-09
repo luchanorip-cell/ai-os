@@ -1,0 +1,53 @@
+diff --git a/ggml/src/ggml-cpu/ops.cpp b/ggml/src/ggml-cpu/ops.cpp
+index d01b6c1..0ea7462 100644
+--- a/ggml/src/ggml-cpu/ops.cpp
++++ b/ggml/src/ggml-cpu/ops.cpp
+@@ -9245,6 +9245,12 @@ static void ggml_compute_forward_flash_attn_ext_tiled(
+ 
+     GGML_ASSERT(k->type == v->type);
+     const ggml_type kv_type = k->type;
++    // AIOS fa-tiled-quant-kv: квантованный KV (q8_0/q4_0 для длинного контекста) — построчная деквантизация в F32
++    // и тот же GEMM-путь, что у F16 (раньше квантованный KV шёл в скалярный путь: префилл в 4 раза медленнее)
++    ggml_to_float_t const kv_to_float = (kv_type == GGML_TYPE_F16 || kv_type == GGML_TYPE_F32)
++        ? nullptr : ggml_get_type_traits(kv_type)->to_float;
++    float k_row_f32[1024];
++    GGML_ASSERT(kv_to_float == nullptr || DK <= 1024);
+ 
+ 
+     // broadcast factors
+@@ -9396,6 +9402,11 @@ static void ggml_compute_forward_flash_attn_ext_tiled(
+                     for (int64_t dk = 0; dk < DK; dk++) {
+                         K_f32[dk * KV_TILE_SZ + tk] = GGML_CPU_FP16_TO_FP32(k_f16[dk]);
+                     }
++                } else if (kv_to_float) {
++                    kv_to_float(k_data, k_row_f32, DK);
++                    for (int64_t dk = 0; dk < DK; dk++) {
++                        K_f32[dk * KV_TILE_SZ + tk] = k_row_f32[dk];
++                    }
+                 } else {
+                     const float * k_f32_src = (const float *)k_data;
+                     for (int64_t dk = 0; dk < DK; dk++) {
+@@ -9458,6 +9469,8 @@ static void ggml_compute_forward_flash_attn_ext_tiled(
+                 const char * v_data = (const char *)v->data + kv_row(ic + tk)*nbv1 + iv2*nbv2 + iv3*nbv3;
+                 if (kv_type == GGML_TYPE_F16) {
+                     ggml_cpu_fp16_to_fp32((const ggml_fp16_t *)v_data, V32 + tk * DV, DV);
++                } else if (kv_to_float) {
++                    kv_to_float(v_data, V32 + tk * DV, DV);
+                 } else {
+                     memcpy(V32 + tk * DV, v_data, DV * sizeof(float));
+                 }
+@@ -9689,9 +9702,13 @@ static void ggml_compute_forward_flash_attn_ext_f16(
+         const int64_t dr = (nr + nchunk - 1) / nchunk;
+ 
+         static constexpr int64_t Q_TILE_SZ  = ggml_fa_tile_config::Q;
++        // AIOS: квантованный KV с деквантизацией строк (to_float) тоже идёт в тайловый GEMM-путь
++        static const bool fa_quant_scalar = getenv("GGML_FA_QUANT_SCALAR") != nullptr;
++        const bool kv_dequant_ok = !fa_quant_scalar && !kv_is_f32_or_f16 && k->type == v->type &&
++                                   ggml_get_type_traits(k->type)->to_float != nullptr && k->ne[0] <= 1024;
+         bool use_tiled = !use_ref &&
+                                (q->type == GGML_TYPE_F32 &&
+-                                kv_is_f32_or_f16 &&
++                                (kv_is_f32_or_f16 || kv_dequant_ok) &&
+                                 k->type == v->type &&
+                                 neq1 >= Q_TILE_SZ);
+ #if defined(GGML_SIMD) && !defined(__x86_64__) && !defined(_M_X64)

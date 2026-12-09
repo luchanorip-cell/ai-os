@@ -17,7 +17,11 @@ class PerfError(Exception):
     pass
 
 
-def cgroup_plan(cpus: int, mem_total_mb: int, *, llm_share: float = 0.75) -> dict[str, dict[str, str]]:
+def cgroup_plan(cpus: int, mem_total_mb: int, *, llm_share: float = 0.75, llm_cpu_cap: bool = False) -> dict[str, dict[str, str]]:
+    """Группы cgroups v2. Рабочий стол важнее llama-server за счёт cpu.weight (400 против 50) и memory.low.
+    Жёсткий cpu.max для llm по умолчанию выключен: llama-server держит --threads по числу CPU, и квота 3 из 4 CPU
+    давала простои потоков на барьерах (генерация 8B в ВМ 4 vCPU падала до 0.3–0.6 ток/с). memory.high llm —
+    вся RAM за вычетом резерва сеанса (раньше 60 % RAM: веса 8B 5 ГиБ + KV упирались в порог и вытеснялись)."""
     if cpus < 1:
         raise PerfError("cpus must be >= 1")
     if mem_total_mb < 256:
@@ -26,9 +30,9 @@ def cgroup_plan(cpus: int, mem_total_mb: int, *, llm_share: float = 0.75) -> dic
         raise PerfError("llm_share must be in (0, 1]")
 
     mem_low = min(1024, int(mem_total_mb * 0.15))
-    mem_high = int(mem_total_mb * 0.6)
+    mem_high = max(int(mem_total_mb * 0.6), mem_total_mb - max(1536, int(mem_total_mb * 0.15)))
 
-    if cpus == 1:
+    if cpus == 1 or not llm_cpu_cap:
         cpu_max = "max 100000"
     else:
         quota = max(1, int(cpus * llm_share)) * 100000
