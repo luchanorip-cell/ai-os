@@ -1106,6 +1106,14 @@ class Daemon:
     def tools_tokens(self, tools: list) -> int:
         return dialog_context.est_tokens([{"content": json.dumps(tools, ensure_ascii=False)}])
 
+    def cpu_only_engine(self) -> bool:
+        """Встроенный llama-server запущен без выгрузки слоёв на GPU (-ngl 0 или без -ngl)."""
+        argv = list(self.engine_info.get("argv") or [])
+        for i, a in enumerate(argv[:-1]):
+            if a in ("-ngl", "--gpu-layers", "--n-gpu-layers"):
+                return str(argv[i + 1]) == "0"
+        return bool(argv)
+
     def tools_for_ctx(self) -> list:
         """Полный набор инструментов (~6K токенов) не влезает в контекст 4096 — тогда шлём только самые нужные.
         Даже ядро из 20 инструментов вместе с системным промптом давало ~5200 токенов и HTTP 400 на первом же
@@ -1116,8 +1124,14 @@ class Daemon:
             ctx = int(self.engine_info.get("ctx_size") or 0) if self.backend == "builtin" else 0
             # полный набор (~6K токенов) + системный промпт не влезали и в 8192 (HTTP 400 у Qwen3-1.7B):
             # если схемы занимают больше половины контекста встроенной модели — шлём ядро
+            # slim_tools: true | false | "auto" (по умолчанию): встроенная модель только на CPU (-ngl 0) считает
+            # префикс ~10–15 ток/с, и полный набор (~6K токенов) при большом контексте (TwIL 256K) стоит минут на
+            # каждый промах кэша — шлём ядро, как и при контексте 8192
+            slim = b.get("slim_tools", "auto")
+            if slim == "auto":
+                slim = self.backend == "builtin" and self.cpu_only_engine()
             if (ctx and self.tools_tokens(self.tools_openai) > ctx // 2) \
-                    or (self.backend == "builtin" and b.get("slim_tools") is True):
+                    or (self.backend == "builtin" and slim is True):
                 tools = [t for t in self.tools_openai if t["function"]["name"] in self.CORE_TOOLS]
             else:
                 tools = list(self.tools_openai)

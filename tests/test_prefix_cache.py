@@ -53,3 +53,17 @@ def test_complete_sends_cache_fields_only_for_builtin(tmp_path, monkeypatch):
     d.cfg["engine"]["builtin"]["prefix_cache"] = False
     d.complete([{"role": "user", "content": "test"}], use_tools=False)
     assert "cache_prompt" not in sent[-1] and "id_slot" not in sent[-1]
+
+
+def test_slim_tools_auto_for_cpu_only_engine(tmp_path, monkeypatch):
+    d, _ = _daemon(tmp_path, monkeypatch, 20)
+    d.cfg["engine"]["backend"] = "builtin"
+    full = len(d.tools_openai)
+    d.engine_info = {"ctx_size": 262144, "argv": ["/usr/bin/llama-server", "-ngl", "0", "-c", "262144"]}
+    cpu = [t["function"]["name"] for t in d.tools_for_ctx()]
+    assert set(cpu) <= set(d.CORE_TOOLS) and len(cpu) < full
+    d.engine_info = {"ctx_size": 262144, "argv": ["/usr/bin/llama-server", "-ngl", "99", "-c", "262144"]}
+    assert len(d.tools_for_ctx()) == full
+    d.cfg["engine"]["builtin"]["slim_tools"] = False
+    d.engine_info = {"ctx_size": 262144, "argv": ["/usr/bin/llama-server", "-ngl", "0"]}
+    assert len(d.tools_for_ctx()) == full
