@@ -29,57 +29,172 @@ _GGUF_STRING, _GGUF_ARRAY = 8, 9
 _MOE_NAME_RE = re.compile(r"(^|[-_.])(a\d+(\.\d+)?[bm]|moe|\d+x\d+(\.\d+)?b)([-_.]|$)", re.IGNORECASE)
 
 
-def gguf_expert_count(path: str, max_kv: int = 4096) -> int | None:
-    """Число экспертов из метаданных GGUF (<arch>.expert_count); 0 — плотная модель; None — не GGUF/ошибка."""
+def _gguf_kv(path: str, max_kv: int = 4096):
+    """Пары (ключ, тип, значение) метаданных GGUF; значение — только у скаляров и строк, массивы пропускаются (None).
+    Исключения (OSError, EOFError, ValueError, struct.error) — у вызывающего."""
+    with open(path, "rb") as f:
+        def rd(fmt: str):
+            n = struct.calcsize(fmt)
+            b = f.read(n)
+            if len(b) != n:
+                raise EOFError
+            return struct.unpack(fmt, b)[0]
+
+        def rd_str() -> bytes:
+            n = rd("<Q")
+            if n > 1 << 24:
+                raise ValueError("слишком длинная строка")
+            b = f.read(n)
+            if len(b) != n:
+                raise EOFError
+            return b
+
+        def skip(vtype: int) -> None:
+            if vtype in _GGUF_SCALAR:
+                f.seek(struct.calcsize(_GGUF_SCALAR[vtype]), 1)
+            elif vtype == _GGUF_STRING:
+                f.seek(rd("<Q"), 1)
+            elif vtype == _GGUF_ARRAY:
+                et, n = rd("<I"), rd("<Q")
+                if et in _GGUF_SCALAR:
+                    f.seek(struct.calcsize(_GGUF_SCALAR[et]) * n, 1)
+                else:
+                    for _ in range(n):
+                        skip(et)
+            else:
+                raise ValueError(f"неизвестный тип GGUF {vtype}")
+
+        if f.read(4) != _GGUF_MAGIC:
+            return
+        if rd("<I") < 2:
+            return
+        rd("<Q")  # число тензоров
+        n_kv = rd("<Q")
+        for _ in range(min(n_kv, max_kv)):
+            key = rd_str().decode("utf-8", "replace")
+            vtype = rd("<I")
+            if vtype in _GGUF_SCALAR:
+                yield key, vtype, rd(_GGUF_SCALAR[vtype])
+            elif vtype == _GGUF_STRING:
+                b = rd_str()
+                yield key, vtype, b.decode("utf-8", "replace")
+            else:
+                skip(vtype)
+                yield key, vtype, None
+
+
+def _is_gguf(path: str) -> bool:
     try:
         with open(path, "rb") as f:
-            def rd(fmt: str):
-                n = struct.calcsize(fmt)
-                b = f.read(n)
-                if len(b) != n:
-                    raise EOFError
-                return struct.unpack(fmt, b)[0]
+            return f.read(4) == _GGUF_MAGIC
+    except OSError:
+        return False
 
-            def rd_str() -> bytes:
-                n = rd("<Q")
-                if n > 1 << 24:
-                    raise ValueError("слишком длинная строка")
-                b = f.read(n)
-                if len(b) != n:
-                    raise EOFError
-                return b
 
-            def skip(vtype: int) -> None:
-                if vtype in _GGUF_SCALAR:
-                    f.seek(struct.calcsize(_GGUF_SCALAR[vtype]), 1)
-                elif vtype == _GGUF_STRING:
-                    f.seek(rd("<Q"), 1)
-                elif vtype == _GGUF_ARRAY:
-                    et, n = rd("<I"), rd("<Q")
-                    if et in _GGUF_SCALAR:
-                        f.seek(struct.calcsize(_GGUF_SCALAR[et]) * n, 1)
-                    else:
-                        for _ in range(n):
-                            skip(et)
-                else:
-                    raise ValueError(f"неизвестный тип GGUF {vtype}")
-
-            if f.read(4) != _GGUF_MAGIC:
-                return None
-            version = rd("<I")
-            if version < 2:
-                return None
-            rd("<Q")  # число тензоров
-            n_kv = rd("<Q")
-            for _ in range(min(n_kv, max_kv)):
-                key = rd_str()
-                vtype = rd("<I")
-                if key.endswith(b".expert_count") and vtype in _GGUF_SCALAR and vtype not in (6, 7, 12):
-                    return int(rd(_GGUF_SCALAR[vtype]))
-                skip(vtype)
-            return 0
+def gguf_metadata(path: str, keys_suffixes: tuple[str, ...] | list[str], max_kv: int = 4096) -> dict | None:
+    """Скалярные и строковые значения ключей GGUF, оканчивающихся на один из суффиксов (и general.architecture).
+    None — не GGUF или ошибка чтения."""
+    if not _is_gguf(path):
+        return None
+    out: dict = {}
+    try:
+        for key, _vtype, val in _gguf_kv(path, max_kv):
+            if val is not None and (key == "general.architecture" or any(key.endswith(s) for s in keys_suffixes)):
+                out[key] = val
     except (OSError, EOFError, ValueError, struct.error):
         return None
+    return out
+
+
+def gguf_expert_count(path: str, max_kv: int = 4096) -> int | None:
+    """Число экспертов из метаданных GGUF (<arch>.expert_count); 0 — плотная модель; None — не GGUF/ошибка."""
+    if not _is_gguf(path):
+        return None
+    try:
+        for key, vtype, val in _gguf_kv(path, max_kv):
+            if key.endswith(".expert_count") and vtype in _GGUF_SCALAR and vtype not in (6, 7, 12):
+                return int(val)
+        return 0
+    except (OSError, EOFError, ValueError, struct.error):
+        return None
+
+
+_GEOM_KEYS = (".context_length", ".block_count", ".attention.head_count", ".attention.head_count_kv",
+              ".embedding_length", ".attention.key_length", ".attention.value_length")
+
+
+def model_geometry(path: str) -> dict | None:
+    """Геометрия внимания из GGUF: {arch, n_ctx_train, n_layer, n_head_kv, head_dim_k, head_dim_v}; None — нет данных."""
+    meta = gguf_metadata(path, _GEOM_KEYS)
+    if not meta or not isinstance(meta.get("general.architecture"), str):
+        return None
+    arch = meta["general.architecture"]
+
+    def g(suffix: str):
+        v = meta.get(arch + suffix)
+        return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else None
+
+    n_ctx, n_layer, n_head, n_head_kv, n_embd = (g(".context_length"), g(".block_count"), g(".attention.head_count"),
+                                                 g(".attention.head_count_kv"), g(".embedding_length"))
+    if not (n_ctx and n_layer and n_head and n_embd):
+        return None
+    dk = g(".attention.key_length") or n_embd // n_head
+    dv = g(".attention.value_length") or n_embd // n_head
+    return {"arch": arch, "n_ctx_train": n_ctx, "n_layer": n_layer, "n_head_kv": n_head_kv or n_head,
+            "head_dim_k": dk, "head_dim_v": dv}
+
+
+# байт на элемент KV (блочные типы llama.cpp: блок 32 элемента)
+KV_TYPE_BYTES = {"f32": 4.0, "f16": 2.0, "bf16": 2.0, "q8_0": 34 / 32, "q5_0": 22 / 32, "q5_1": 24 / 32,
+                 "q4_0": 18 / 32, "q4_1": 20 / 32, "iq4_nl": 18 / 32}
+
+
+def kv_bytes_per_token(geom: dict, type_k: str = "f16", type_v: str = "f16") -> int:
+    """Байт KV-кэша на один токен контекста (все слои, K и V)."""
+    if type_k not in KV_TYPE_BYTES or type_v not in KV_TYPE_BYTES:
+        raise EmbeddedError(f"Неизвестный тип KV-кэша: {type_k}/{type_v}")
+    per_layer = geom["n_head_kv"] * (geom["head_dim_k"] * KV_TYPE_BYTES[type_k] + geom["head_dim_v"] * KV_TYPE_BYTES[type_v])
+    return int(geom["n_layer"] * per_layer)
+
+
+LONG_CTX_MIN = 16384  # с этого контекста: flash attention и квантованный KV
+_ROPE_FLAGS = ("--rope-scaling", "--rope-scale", "--yarn-orig-ctx", "--rope-freq-scale")
+_FA_FLAGS = ("-fa", "--flash-attn")
+_KV_FLAGS = ("-ctk", "--cache-type-k", "-ctv", "--cache-type-v")
+
+
+def _given(user_args: list[str], flags: tuple[str, ...]) -> bool:
+    return any(a.split("=", 1)[0] in flags for a in user_args)
+
+
+def long_context_args(*, geom: dict | None, ctx_size: int, ram_total_bytes: int, model_bytes: int,
+                      user_args: list[str]) -> tuple[list[str], str]:
+    """Флаги длинного контекста: YaRN сверх обученного контекста, flash attention и квантованный KV-кэш.
+    Возвращает (флаги, пояснение для журнала)."""
+    if not geom or not ctx_size:
+        return [], ""
+    out: list[str] = []
+    notes: list[str] = []
+    n_train = geom["n_ctx_train"]
+    if ctx_size > n_train and not _given(user_args, _ROPE_FLAGS):
+        scale = ctx_size / n_train
+        out += ["--rope-scaling", "yarn", "--rope-scale", f"{scale:g}", "--yarn-orig-ctx", str(n_train)]
+        notes.append(f"YaRN x{scale:g} (обучена на {n_train})")
+    if ctx_size > LONG_CTX_MIN:
+        if not _given(user_args, _FA_FLAGS):
+            out += ["-fa", "on"]  # квантованный V-кэш в llama.cpp работает только с flash attention
+        if not _given(user_args, _KV_FLAGS):
+            reserve = int(1.5 * _GIB)
+            t = "q8_0" if model_bytes + kv_bytes_per_token(geom, "q8_0", "q8_0") * ctx_size + reserve <= ram_total_bytes \
+                else "q4_0"
+            out += ["-ctk", t, "-ctv", t]
+            kv = kv_bytes_per_token(geom, t, t) * ctx_size
+            notes.append(f"KV {t}: полный контекст {kv / _GIB:.1f} ГиБ")
+            need = model_bytes + kv + reserve
+            if need > ram_total_bytes:
+                notes.append(f"полный контекст не помещается в RAM (нужно {need / _GIB:.1f} ГиБ при "
+                             f"{ram_total_bytes / _GIB:.1f} ГиБ): память KV занимается по мере заполнения, сверх RAM — своп")
+    return out, "; ".join(notes)
 
 
 def model_is_moe(path: str) -> bool:
@@ -104,11 +219,16 @@ def expert_paging_mib(*, ram_total_bytes: int, ram_available_bytes: int | None =
 
 PREFIX_CACHE_ALIASES = {"--slot-save-path": ("--slot-save-path",),
                         "--ctx-checkpoints": ("--ctx-checkpoints", "-ctxcp", "--swa-checkpoints"),
-                        "--cache-ram": ("--cache-ram", "-cram")}
+                        "--cache-ram": ("--cache-ram", "-cram"),
+                        "--kv-unified": ("--kv-unified", "-kvu", "--no-kv-unified", "-no-kvu"),
+                        "-np": ("-np", "--parallel")}
 
 
-def prefix_cache_args(*, slot_dir: str, user_args: list[str], checkpoints: int = 4, cache_ram_mib: int = 1024) -> list[str]:
-    """Флаги кэша префикса llama-server (слоты на диске, чекпоинты гибридных моделей, RAM-кэш промптов)."""
+def prefix_cache_args(*, slot_dir: str, user_args: list[str], checkpoints: int = 4, cache_ram_mib: int = 0,
+                      service_slot: bool = True) -> list[str]:
+    """Флаги кэша префикса llama-server: слоты на диске, чекпоинты гибридных моделей, RAM-кэш промптов (по умолчанию
+    выключен: состояние 8B на ~8K токенов — 1.2 ГиБ, в 1024 МиБ не влезало). service_slot: общий KV двух слотов
+    (--kv-unified): слот 0 — чат, слот 1 — служебные запросы (выжимка в простое), которые больше не вытесняют префикс."""
     def given(flag: str) -> bool:
         return any(a == alias or a.startswith(alias + "=") for a in user_args for alias in PREFIX_CACHE_ALIASES[flag])
 
@@ -119,6 +239,8 @@ def prefix_cache_args(*, slot_dir: str, user_args: list[str], checkpoints: int =
         out += ["--ctx-checkpoints", str(checkpoints)]
     if not given("--cache-ram"):
         out += ["--cache-ram", str(cache_ram_mib)]
+    if service_slot and not given("--kv-unified") and not given("-np"):
+        out += ["--kv-unified"]
     return out
 
 

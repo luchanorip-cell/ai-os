@@ -313,7 +313,8 @@ class Idle:
         new = ""
         if self.d.model_ok:
             try:
-                p = self.d.complete(idle_summary.build_prompt(self.text, msgs, lang=self.d.lang()), use_tools=False)
+                p = self.d.complete(idle_summary.build_prompt(self.text, msgs, lang=self.d.lang()), use_tools=False,
+                                    service=True)  # слот 1: префикс чата не вытесняется
                 new = self.d.reply_text(p).strip()
             except Exception as exc:  # noqa: BLE001
                 self.state["model_error"] = str(exc)[:200]

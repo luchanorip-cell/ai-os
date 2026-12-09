@@ -96,10 +96,13 @@ def test_build_pins_llama_and_applies_patch():
 
 def test_patch_file_present_and_clean():
     patches = sorted((ROOT / "patches" / "llama.cpp").glob("*.patch"))
-    assert [p.name for p in patches] == ["0001-cg-nsrep-v5-expert-paging.patch"]
+    assert [p.name for p in patches] == ["0001-cg-nsrep-v5-expert-paging.patch", "0002-lazy-kv-zero.patch"]
     text = patches[0].read_text()
     for flag in ("--expert-paging-mib", "--expert-prefetch", "llama-expert-paging.cpp"):
         assert flag in text
+    # 0002: обнуление KV через madvise(MADV_DONTNEED) — память под 256K-контекст занимается по мере заполнения
+    lazy = patches[1].read_text()
+    assert "MADV_DONTNEED" in lazy and "GGML_CPU_EAGER_CLEAR" in lazy and "ggml_backend_cpu_buffer_clear_owned" in lazy
 
 
 def test_aiosd_adds_paging_only_for_moe():

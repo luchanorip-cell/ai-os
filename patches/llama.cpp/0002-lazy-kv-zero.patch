@@ -1,0 +1,52 @@
+diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
+index 9a12391..f4b494d 100644
+--- a/ggml/src/ggml-backend.cpp
++++ b/ggml/src/ggml-backend.cpp
+@@ -2957,6 +2957,38 @@ static void ggml_backend_cpu_buffer_clear(ggml_backend_buffer_t buffer, uint8_t
+     memset(buffer->context, value, buffer->size);
+ }
+ 
++#if defined(__linux__)
++#include <sys/mman.h>
++#include <unistd.h>
++#endif
++
++// AIOS lazy-kv-zero: обнуление собственного (анонимного) буфера CPU без записи в каждую страницу.
++// madvise(MADV_DONTNEED) на частной анонимной памяти отдаёт страницы ядру, следующее чтение даёт нули —
++// то же, что memset(0), но RAM под KV-кэш занимается по мере заполнения контекста, а не целиком при старте
++// (контекст 256K с KV q4_0 у 8B-модели — 11 ГиБ). Края, не кратные странице, — обычным memset.
++// Отключить: GGML_CPU_EAGER_CLEAR=1.
++static void ggml_backend_cpu_buffer_clear_owned(ggml_backend_buffer_t buffer, uint8_t value) {
++    GGML_ASSERT(buffer);
++#if defined(__linux__) && defined(MADV_DONTNEED)
++    static const bool eager = getenv("GGML_CPU_EAGER_CLEAR") != nullptr;
++    const size_t min_lazy = 64u << 20;
++    if (value == 0 && !eager && buffer->size >= min_lazy) {
++        const long ps_l = sysconf(_SC_PAGESIZE);
++        const uintptr_t ps = ps_l > 0 ? (uintptr_t) ps_l : 4096;
++        const uintptr_t b = (uintptr_t) buffer->context;
++        const uintptr_t e = b + buffer->size;
++        const uintptr_t lo = (b + ps - 1) & ~(ps - 1);
++        const uintptr_t hi = e & ~(ps - 1);
++        if (hi > lo && madvise((void *) lo, hi - lo, MADV_DONTNEED) == 0) {
++            memset((void *) b, 0, lo - b);
++            memset((void *) hi, 0, e - hi);
++            return;
++        }
++    }
++#endif
++    memset(buffer->context, value, buffer->size);
++}
++
+ static const struct ggml_backend_buffer_i ggml_backend_cpu_buffer_i = {
+     /* .free_buffer     = */ ggml_backend_cpu_buffer_free_buffer,
+     /* .get_base        = */ ggml_backend_cpu_buffer_get_base,
+@@ -2967,7 +2999,7 @@ static const struct ggml_backend_buffer_i ggml_backend_cpu_buffer_i = {
+     /* .set_tensor_2d   = */ NULL,
+     /* .get_tensor_2d   = */ NULL,
+     /* .cpy_tensor      = */ ggml_backend_cpu_buffer_cpy_tensor,
+-    /* .clear           = */ ggml_backend_cpu_buffer_clear,
++    /* .clear           = */ ggml_backend_cpu_buffer_clear_owned,
+     /* .reset           = */ NULL,
+     /* .set_tensor_n    = */ NULL,
+     /* .get_tensor_n    = */ NULL,

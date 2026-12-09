@@ -426,18 +426,39 @@ class Daemon:
                 os.makedirs(slot_dir, exist_ok=True)
             except OSError:
                 slot_dir = ""
-            args = embedded.prefix_cache_args(slot_dir=slot_dir, user_args=user_extra)
+            args = embedded.prefix_cache_args(slot_dir=slot_dir, user_args=user_extra,
+                                              service_slot=b.get("service_slot", True) is not False
+                                              and self.engine_supports(binary, "--kv-unified"))
             extra.extend(args)
             if args:
-                reason += "; кэш префикса: слоты на диске, 4 чекпоинта, --cache-ram 1024"
+                reason += "; кэш префикса: слоты на диске, 4 чекпоинта" + \
+                          ("; слот 1 — служебные запросы (общий KV)" if "--kv-unified" in args else "")
+        is_moe = bool(weights["ok"] and embedded.model_is_moe(path))
+        if weights["ok"] and b.get("long_context", True) is not False:
+            # контекст больше обученного (TwIL-8B: 131072 -> 262144): YaRN; от 16K — flash attention и KV q8_0/q4_0
+            lc, why = embedded.long_context_args(geom=embedded.model_geometry(path), ctx_size=ctx, ram_total_bytes=ram,
+                                                 model_bytes=size or 0, user_args=user_extra)
+            extra.extend(lc)
+            if why:
+                reason += "; " + why
+        # слот 0 — чат, слот 1 — служебные запросы; при --kv-unified оба делят один KV размера -c
+        n_par = "2" if "--kv-unified" in extra else "1"
         plan = {"weights": weights, "tune": tune, "ctx_size": ctx, "reason": reason, "model_path": path}
         if weights["ok"]:
             plan["argv"] = embedded.build_builtin_argv(
                 binary=b.get("binary", embedded.DEFAULT_BINARY), model_path=path, host="127.0.0.1",
                 port=int(b.get("port", 8080)), threads=tune["threads"], ctx_size=ctx,
-                n_cpu_moe=tune["n_cpu_moe"], cpu_moe=tune["cpu_moe"],
-                extra_args=["--jinja", "-np", "1", "--alias", os.path.basename(path)[:-5]] + extra + user_extra)
+                n_cpu_moe=tune["n_cpu_moe"] if is_moe else None, cpu_moe=bool(tune["cpu_moe"] and is_moe),
+                extra_args=["--jinja", "-np", n_par, "--alias", os.path.basename(path)[:-5]] + extra + user_extra)
         return plan
+
+    def service_slot_id(self) -> int:
+        """Слот служебных запросов: 1, если движок запущен с двумя слотами на общем KV, иначе 0."""
+        argv = self.engine_info.get("argv") or []
+        try:
+            return 1 if argv[argv.index("-np") + 1] == "2" and "--kv-unified" in argv else 0
+        except (ValueError, IndexError):
+            return 0
 
     def slot_dir(self) -> str:
         return "/aios/var/lib/aios/slots" if os.path.ismount("/aios") else f"{RUN}/slots"
@@ -477,8 +498,11 @@ class Daemon:
             p = self.engine_proc
             self.engine_proc = None
         if p and p.poll() is None:
-            if self.prefix_cache_on():
-                self.slot_action("save", timeout=60)  # KV префикса — на диск, восстановится при следующем старте
+            if self.prefix_cache_on() and getattr(self, "_slot0_dirty", False):
+                # KV префикса — на диск, восстановится при следующем старте; только если после последнего
+                # сохранения был ход чата (иначе короткое/служебное состояние затирало хороший файл слота)
+                if self.slot_action("save", timeout=600):
+                    self._slot0_dirty = False
             p.terminate()
             try:
                 p.wait(10)
@@ -523,7 +547,8 @@ class Daemon:
             return
         def save():
             try:
-                self.slot_action("save")
+                if self.slot_action("save", timeout=600):
+                    self._slot0_dirty = False
             finally:
                 lock.release()
         thread = threading.Thread(target=save, daemon=True)
@@ -540,11 +565,29 @@ class Daemon:
         if not slot_file:
             return
         slot_path = os.path.join(self.slot_dir(), slot_file)
-        if not os.path.exists(slot_path):
-            return
-        r = self.slot_action("restore")
+        r = self.slot_action("restore", timeout=600) if os.path.exists(slot_path) else None
         if r:
             log(f"кэш префикса: восстановлено {r.get('n_restored')} токенов из {slot_file}")
+        elif self.cfg.get("engine", {}).get("builtin", {}).get("warmup", True) is not False:
+            self.prefix_warmup()
+
+    def prefix_warmup(self) -> None:
+        """Прогрев слота 0: системный промпт и схемы инструментов (~6.5K токенов) считаются в фоне сразу после
+        старта движка, а не на первом сообщении пользователя (на CPU это ~15 мин). Только если чат свободен."""
+        if not self.turn_lock.acquire(blocking=False):
+            return
+        t0 = time.time()
+        try:
+            msgs = [{"role": "system", "content": self.system_prompt()}, {"role": "user", "content": "."}]
+            p = self.complete(msgs, use_tools=True, warmup=True)
+            n = ((p or {}).get("timings") or {}).get("prompt_n")
+            log(f"кэш префикса: прогрев {n} ток за {time.time() - t0:.0f} с")
+            if self.slot_action("save", timeout=600):
+                self._slot0_dirty = False
+        except Exception as exc:  # noqa: BLE001
+            log(f"кэш префикса: прогрев не удался: {type(exc).__name__}: {str(exc)[:160]}")
+        finally:
+            self.turn_lock.release()
 
     def mark_slot_used(self) -> None:
         self._slot_used_pid = self.engine_proc.pid if self.engine_proc else None
@@ -1093,7 +1136,7 @@ class Daemon:
             t0 = time.time()
             try:
                 return self.cancel.post_json(self.base_url() + "/chat/completions", body, self.api_headers(),
-                                             timeout=120 if remote else 600)
+                                             timeout=120 if remote else self.local_timeout())
             except gencancel.Cancelled:
                 raise
             except (OSError, http.client.HTTPException) as exc:
@@ -1111,9 +1154,20 @@ class Daemon:
                     time.sleep(0.5)
         raise OSError("недостижимо")
 
-    def complete(self, messages: list[dict], use_tools: bool = True) -> dict:
+    def local_timeout(self) -> float:
+        """Таймаут ответа встроенной модели: холодный промпт 6.5K токенов при 7 ток/с — ~15 мин, генерация 768 токенов
+        при 0.5 ток/с — ~25 мин; 600 с не хватало. engine.builtin.request_timeout_s, по умолчанию 3600."""
+        try:
+            return max(60.0, float(self.cfg.get("engine", {}).get("builtin", {}).get("request_timeout_s", 3600)))
+        except (TypeError, ValueError):
+            return 3600.0
+
+    def complete(self, messages: list[dict], use_tools: bool = True, service: bool = False,
+                 warmup: bool = False) -> dict:
+        """service — служебный запрос (выжимка в простое): слот 1, префикс чата в слоте 0 не трогается.
+        warmup — прогрев префикса: 1 токен ответа, в статистику скорости не идёт."""
         body = {"model": self.model_ids[0] if self.model_ids else "local", "messages": messages,
-                "temperature": 0.6, "top_p": 0.9, "max_tokens": 768,
+                "temperature": 0.6, "top_p": 0.9, "max_tokens": 1 if warmup else 768,
                 "chat_template_kwargs": {"enable_thinking": False}}
         if self.backend == "openai":
             o = self.cfg["engine"].get("openai", {})
@@ -1123,13 +1177,15 @@ class Daemon:
             body["max_tokens"] = 2048  # удалённые модели с рассуждениями тратят часть бюджета на reasoning
         body["stream"] = False  # 9router и др. по умолчанию отвечают SSE; нужен один JSON
         if self.backend == "builtin" and self.cfg.get("engine", {}).get("builtin", {}).get("prefix_cache", True) is not False:
-            body["cache_prompt"] = True  # кэш префикса в единственном слоте (-np 1)
-            body["id_slot"] = 0
+            body["cache_prompt"] = True  # кэш префикса: чат — слот 0, служебные запросы — слот 1 (если есть)
+            body["id_slot"] = self.service_slot_id() if service else 0
         if use_tools:
             body["tools"] = self.tools_for_ctx()
             body["tool_choice"] = "auto"
-        if self.prefix_cache_on():
+        if self.prefix_cache_on() and not (service and body.get("id_slot")):
             self.mark_slot_used()
+            if not warmup:
+                self._slot0_dirty = True
         # через gencancel: запрос можно оборвать из /api/stop (llama-server прекращает генерацию при обрыве)
         t0 = time.time()
         rec = {"model": body["model"], "tools": use_tools, "msgs": len(messages), "at": now_iso()}
@@ -1147,7 +1203,7 @@ class Daemon:
             rec["s"] = round(time.time() - t0, 1)
             self.req_log = (self.req_log + [rec])[-10:]
         t = payload.get("timings") or {}
-        if t:
+        if t and not warmup:
             self.last_speed = {"gen_tok_s": round(t.get("predicted_per_second", 0), 2),
                                "prompt_tok_s": round(t.get("prompt_per_second", 0), 2),
                                "gen_tokens": t.get("predicted_n"), "prompt_tokens": t.get("prompt_n"),
@@ -1547,9 +1603,27 @@ class Daemon:
             self.pending[pid] = {"tool": "packages", "args": {"op": "add", "names": parts[2:]}, "ts": time.time()}
             return f"Установить в {SYSROOT}: {' '.join(parts[2:])}? Отправьте /confirm {pid}"
         return ("Команды: /who, /can, /status, /lang ru|en, /layout [list|add X|remove X|next],"
-                " /model [install next|8b|small | use next|small|<файл> | builtin | custom <url> [--token-file F] | cancel | test],"
+                " /model [install next|8b|small | use next|small|<файл> | ctx N|auto | builtin | custom <url> [--token-file F] | cancel | test],"
                 " /catalog, /confirm <id>, /snapshot, /snapshots, /pkg add <пакеты>, /update, /reset,"
                 " /memory [search <текст>|install|start|forget <id>], /confirm-level careful|normal|minimal")
+
+    def set_ctx(self, value: str) -> str:
+        """/model ctx N|auto — контекст встроенной модели (например 262144); сверх обученного — YaRN, KV q8_0/q4_0."""
+        b = self.cfg.setdefault("engine", {}).setdefault("builtin", {})
+        if value.lower() in ("auto", "авто"):
+            b.pop("ctx_size", None)
+        else:
+            m = re.fullmatch(r"(\d+)([kк]?)", value.lower())
+            n = int(m.group(1)) * (1024 if m.group(2) else 1) if m else 0
+            if not 2048 <= n <= 1048576:
+                return "Укажите контекст 2048..1048576 (например 262144 или 256k) или auto"
+            b["ctx_size"] = n
+        self.snapshot("model-ctx")
+        self.save_cfg()
+        if self.backend == "builtin":
+            self.engine_restart()
+        plan = self.engine_plan()
+        return f"Контекст встроенной модели: {plan['ctx_size']}. {plan['reason']}"
 
     def model_command(self, args: list[str], line: str) -> str:
         if not args or args[0] in ("status", "статус"):
@@ -1570,6 +1644,8 @@ class Daemon:
             return self.install_catalog(model_catalog.SMALL_ID)
         if a0 in ("use", "выбрать") and len(args) > 1 and args[1].lower() in ("next", "small", "8b", "7b", "80b", "qwen3-next", "qwen3-8b"):
             return self.use_catalog(model_settings._ALIASES.get(args[1].lower(), args[1].lower()))
+        if a0 in ("ctx", "контекст") and len(args) > 1:
+            return self.set_ctx(args[1])
         if a0 == "test":
             self.check_model()
             return f"Модель {'отвечает' if self.model_ok else 'не отвечает: ' + self.model_error} ({self.base_url()})"

@@ -7,10 +7,11 @@ from test_expert_paging import _daemon, _gguf
 
 def test_prefix_cache_args_default_and_user_override():
     assert embedded.prefix_cache_args(slot_dir="/s", user_args=[]) == \
-        ["--slot-save-path", "/s", "--ctx-checkpoints", "4", "--cache-ram", "1024"]
-    assert embedded.prefix_cache_args(slot_dir="/s", user_args=["-ctxcp", "8", "--cache-ram=0"]) == \
+        ["--slot-save-path", "/s", "--ctx-checkpoints", "4", "--cache-ram", "0", "--kv-unified"]
+    assert embedded.prefix_cache_args(slot_dir="/s", user_args=["-ctxcp", "8", "--cache-ram=0", "-np", "1"]) == \
         ["--slot-save-path", "/s"]
-    assert embedded.prefix_cache_args(slot_dir="", user_args=[]) == ["--ctx-checkpoints", "4", "--cache-ram", "1024"]
+    assert embedded.prefix_cache_args(slot_dir="", user_args=[], service_slot=False) == \
+        ["--ctx-checkpoints", "4", "--cache-ram", "0"]
 
 
 def test_engine_plan_adds_prefix_cache_flags(tmp_path, monkeypatch):
@@ -21,10 +22,12 @@ def test_engine_plan_adds_prefix_cache_flags(tmp_path, monkeypatch):
     assert argv[argv.index("--slot-save-path") + 1] == str(tmp_path / "slots")
     assert (tmp_path / "slots").is_dir()
     assert argv[argv.index("--ctx-checkpoints") + 1] == "4"
-    assert argv[argv.index("--cache-ram") + 1] == "1024"
+    assert argv[argv.index("--cache-ram") + 1] == "0"
+    assert "--kv-unified" in argv and argv[argv.index("-np") + 1] == "2"
     d.cfg["engine"]["builtin"]["prefix_cache"] = False
     argv = d.engine_plan()["argv"]
-    assert not {"--slot-save-path", "--ctx-checkpoints", "--cache-ram"} & set(argv)
+    assert not {"--slot-save-path", "--ctx-checkpoints", "--cache-ram", "--kv-unified"} & set(argv)
+    assert argv[argv.index("-np") + 1] == "1"
 
 
 def test_tools_sorted_and_slim_flag(tmp_path, monkeypatch):
